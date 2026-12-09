@@ -12,10 +12,6 @@ MAX_URL = 2048
 HOST = re.compile(r'[a-z0-9-]+(?:\.[a-z0-9-]+)*', re.ASCII)
 
 
-class SourceNotAllowed(ValueError):
-    pass
-
-
 class SourceUnavailable(ValueError):
     pass
 
@@ -26,7 +22,7 @@ class ScoringInput:
     replay: Path | None = None
 
 
-def source_target(url):
+def validate_rtsp(url):
     if not url.startswith('rtsp://') or len(url) > MAX_URL or re.search(r'[^!-~]|[\\#]', url):
         raise ValueError
     parts = urlsplit(url)
@@ -38,12 +34,11 @@ def source_target(url):
     if not host or port == 0:
         raise ValueError
     if authority.startswith('['):
-        host = str(IPv6Address(host))
-        if '%' in host or not re.fullmatch(r'\[[0-9a-fA-F:.]+\](?::[0-9]+)?', authority):
+        IPv6Address(host)
+        if not re.fullmatch(r'\[[0-9a-fA-F:.]+\](?::[0-9]+)?', authority):
             raise ValueError
     elif not HOST.fullmatch(host) or not re.fullmatch(r'[a-zA-Z0-9.-]+(?::[0-9]+)?', authority):
         raise ValueError
-    return host, port or 554
 
 
 def save_address(path, url):
@@ -63,23 +58,6 @@ class Sources:
         self.settings = settings
         self.path = settings.data / 'preview-source.json'
         self.lock = Lock()
-        self.targets = set()
-        if settings.rtsp:
-            try:
-                self.targets.add(source_target(settings.rtsp))
-            except ValueError:
-                pass
-        for target in filter(None, (part.strip() for part in settings.preview_rtsp_targets.split(','))):
-            try:
-                if any(mark in target for mark in '@/?#'):
-                    raise ValueError
-                self.targets.add(source_target(f'rtsp://{target}/'))
-            except ValueError:
-                raise ValueError('HAWKEYE_PREVIEW_RTSP_TARGETS 须使用逗号分隔的主机或主机:端口') from None
-
-    def validate_rtsp(self, url):
-        if source_target(url) not in self.targets:
-            raise SourceNotAllowed
 
     def rtsp_url(self):
         try:
@@ -106,9 +84,7 @@ class Sources:
         if not url:
             raise SourceUnavailable('请在「视频流总览」输入并保存 RTSP 地址后开始计分')
         try:
-            self.validate_rtsp(url)
-        except SourceNotAllowed:
-            raise SourceUnavailable('已保存的 RTSP 机位不在允许列表中，请检查视频源配置') from None
+            validate_rtsp(url)
         except ValueError:
             raise SourceUnavailable('RTSP 地址无效，请在「视频流总览」重新保存') from None
         return ScoringInput(rtsp=url)

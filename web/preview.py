@@ -8,7 +8,7 @@ from anyio import CancelScope
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from .sources import SourceNotAllowed, SourceUnavailable
+from .sources import SourceUnavailable, validate_rtsp
 from .store import DatabaseUnavailable
 
 
@@ -76,9 +76,7 @@ def preview_routes(sources, json_only, validate_session):
 
     def check_address(url):
         try:
-            sources.validate_rtsp(url)
-        except SourceNotAllowed:
-            raise HTTPException(403, '此机位未配置为允许预览') from None
+            validate_rtsp(url)
         except ValueError:
             raise HTTPException(400, '请输入有效的 RTSP 地址') from None
 

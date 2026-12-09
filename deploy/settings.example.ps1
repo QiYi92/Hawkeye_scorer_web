@@ -5,8 +5,6 @@ $env:HAWKEYE_SQL_CONNECTION = 'Driver={ODBC Driver 18 for SQL Server};Server=tcp
 $env:HAWKEYE_DATA_DIR = 'D:\HawkeyeData'
 $env:HAWKEYE_SOURCE_NAME = 'Landing Zone'
 $env:HAWKEYE_RTSP_URL = 'rtsp://camera.example.internal:554/live'
-# Optional extra preview targets, separated by commas. The scoring camera is allowed by default.
-# $env:HAWKEYE_PREVIEW_RTSP_TARGETS = 'camera2.example.internal:554,192.168.20.15:8554'
 $env:HAWKEYE_DEVICE = 'auto'
 $env:HAWKEYE_PUBLIC_ORIGIN = 'https://hawkeye.example.internal'
 # Generate a unique value with the application's Python: python -c "import secrets; print(secrets.token_urlsafe(32))"

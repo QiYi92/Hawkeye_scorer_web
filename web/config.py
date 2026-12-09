@@ -13,7 +13,6 @@ class Settings:
     rtsp: str
     replay: Path | None
     device: str
-    preview_rtsp_targets: str = ''
     postgres: str = ''
 
     @property
@@ -33,7 +32,6 @@ class Settings:
             os.getenv('HAWKEYE_RTSP_URL', ''),
             Path(replay).resolve() if replay else None,
             os.getenv('HAWKEYE_DEVICE', 'auto'),
-            os.getenv('HAWKEYE_PREVIEW_RTSP_TARGETS', ''),
             os.getenv('HAWKEYE_POSTGRES_URL', ''),
         )
 

@@ -5,7 +5,6 @@ HAWKEYE_DATA_DIR=/var/lib/hawkeye/data
 HAWKEYE_SOURCE_NAME='降落区机位'
 HAWKEYE_DEVICE=cpu
 HAWKEYE_RTSP_URL=
-# HAWKEYE_PREVIEW_RTSP_TARGETS=camera.example.internal:554
 # HAWKEYE_REPLAY_DIR=/var/lib/hawkeye/replay
 # Web only. Generate a unique value and use the actual HTTPS origin.
 HAWKEYE_PUBLIC_ORIGIN=https://hawkeye.example.internal

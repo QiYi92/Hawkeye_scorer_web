@@ -38,7 +38,7 @@ Copy-Item deploy/settings.example.ps1 deploy/settings.local.ps1
 
 ## 视频流总览
 
-在 VS Code 选择 **Hawkeye Web** 启动站点。Web 进程需能在 PATH 中找到 FFmpeg。配置 `HAWKEYE_RTSP_URL` 可预填现有机位地址。纯预览或使用额外机位时，可在 `.env.local` 或部署环境设置 `HAWKEYE_PREVIEW_RTSP_TARGETS`，例如 `camera.example.internal:554,192.168.20.15:8554`。省略端口时使用 554。
+在 VS Code 选择 **Hawkeye Web** 启动站点。Web 进程需能在 PATH 中找到 FFmpeg。配置 `HAWKEYE_RTSP_URL` 可预填现有机位地址。可在站点直接输入完整的 RTSP 地址。地址省略端口时，RTSP 使用 554。
 
 在总览页输入 RTSP 地址，点击「播放」可试播，点击「保存」将地址应用于实时预览和实时计分。地址保存在 `HAWKEYE_DATA_DIR/preview-source.json`，Web 服务读写，计分 Worker 在领取每次运行后读取一次。尚未保存地址时，使用 `HAWKEYE_RTSP_URL`。配置 `HAWKEYE_REPLAY_DIR` 时，计分使用指定的 TS 回放目录。要实际计分，请在 VS Code 启动 **Hawkeye Web + Worker**。
 

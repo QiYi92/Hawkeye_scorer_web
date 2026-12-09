@@ -42,7 +42,7 @@ GRANT INSERT ON dbo.AuthAudit TO [HawkeyeApp];
 
 ## 现场验收
 
-预览由 Web 服务启动 FFmpeg。实时计分 Worker 会读取总览保存的 RTSP 地址。确认两个服务都能读取同一数据目录的 `preview-source.json`，都使用同一允许列表，且 PATH 中包含 FFmpeg。在网络出口仅允许 FFmpeg 连接授权摄像机的 RTSP 地址和端口，包括重定向后的连接。额外机位通过 `HAWKEYE_PREVIEW_RTSP_TARGETS` 配置。
+预览由 Web 服务启动 FFmpeg。实时计分 Worker 会读取总览保存的 RTSP 地址。确认两个服务都能读取同一数据目录的 `preview-source.json`且 PATH 中包含 FFmpeg。在网络出口仅允许 FFmpeg 连接授权摄像机的 RTSP 地址和端口，包括重定向后的连接。
 
 1. 配置 `HAWKEYE_REPLAY_DIR` 为封存 TS 目录。对同一批画面用原版 Demo16 和站点运行一次。比较运动员编号、触地秒数、分数、状态和视频覆盖区间。
 2. 删除回放配置后重启两项服务，验证真实 RTSP。记录首条成绩耗时、已接收视频与积压分段，确认停止接收后已接收画面处理完成。
