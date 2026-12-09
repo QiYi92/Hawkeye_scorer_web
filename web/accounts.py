@@ -4,12 +4,16 @@ from getpass import getpass
 import os
 
 from .auth import HASHER, NAME, valid_password
-from .auth_store import AuthStore, audit, revoke_account
+from .auth_store import audit, auth_store, revoke_account
+from .store import is_postgres
 
 
 def manage(store, command, username, role=None, password=None):
     key = username.lower()
     password_hash = HASHER.hash(password) if password is not None else None
+    if is_postgres(store.connection):
+        from .postgres_auth import manage as manage_postgres
+        return manage_postgres(store, command, username, role, password_hash)
     with store.cursor() as cursor:
         account = cursor.execute(
             'SELECT id, enabled, role FROM dbo.AuthUsers WITH (UPDLOCK, HOLDLOCK) '
@@ -45,6 +49,9 @@ def manage(store, command, username, role=None, password=None):
 
 
 def cleanup(store):
+    if is_postgres(store.connection):
+        from .postgres_auth import cleanup as cleanup_postgres
+        return cleanup_postgres(store)
     with store.cursor() as cursor:
         cursor.execute('DELETE FROM dbo.AuthSessions WHERE expires_at <= SYSUTCDATETIME() '
                        'OR revoked_at IS NOT NULL OR last_active <= DATEADD(minute, -30, SYSUTCDATETIME())')
@@ -62,10 +69,10 @@ def main():
             command.add_argument('--role', choices=('admin', 'operator'), required=True)
     commands.add_parser('cleanup')
     args = parser.parse_args()
-    odbc = os.getenv('HAWKEYE_AUTH_ADMIN_CONNECTION')
-    if not odbc:
-        parser.error('请配置 HAWKEYE_AUTH_ADMIN_CONNECTION')
-    store = AuthStore(odbc)
+    connection = os.getenv('HAWKEYE_AUTH_ADMIN_POSTGRES_URL') or os.getenv('HAWKEYE_AUTH_ADMIN_CONNECTION')
+    if not connection:
+        parser.error('请配置 HAWKEYE_AUTH_ADMIN_POSTGRES_URL 或 HAWKEYE_AUTH_ADMIN_CONNECTION')
+    store = auth_store(connection)
     if args.command == 'cleanup':
         cleanup(store)
         return

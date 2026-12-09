@@ -36,7 +36,8 @@ if [[ $mode == prepare ]]; then
         "$base/python/bin/python3.12" -m venv "$release/.venv"
         python="$release/.venv/bin/python"
         "$python" -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
-        "$python" -m pip install -r "$release/requirements-web.txt" -r "$release/requirements-engine.txt"
+        "$python" -m pip install -r "$release/requirements-web.txt" -r "$release/requirements-engine.txt" \
+            -r "$release/deploy/linux/requirements-postgres.txt"
         "$python" -m pip check
         (cd "$release" && YOLO_CONFIG_DIR="$release/.ultralytics-preflight" \
             "$python" -c 'import cv2, torch, torchvision, web.app, web.worker; assert not torch.version.cuda')

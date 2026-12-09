@@ -15,7 +15,7 @@ from argon2.exceptions import VerificationError
 from argon2.low_level import Type
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
-from .auth_store import AuthStore
+from .auth_store import auth_store
 
 NAME = re.compile(r'[A-Za-z0-9_.-]{3,32}')
 TOKEN = re.compile(r'[A-Za-z0-9_-]{43}')
@@ -75,7 +75,7 @@ def loopback(host):
 
 class Auth:
     def __init__(self, connection):
-        self.store = AuthStore(connection)
+        self.store = auth_store(connection)
         self.local = os.getenv('HAWKEYE_INSECURE_LOCAL_AUTH') == '1'
         self.origin = os.getenv('HAWKEYE_PUBLIC_ORIGIN', 'http://127.0.0.1:8016' if self.local else '')
         configured_key = os.getenv('HAWKEYE_AUTH_CSRF_KEY', '')

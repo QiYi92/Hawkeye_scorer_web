@@ -13,7 +13,7 @@ from .preview import preview_routes
 from .processing_progress import progress_path, read_processing_progress
 from .run_log import read_entries, snapshot_path
 from .sources import SourceUnavailable, Sources
-from .store import DatabaseUnavailable, RunConflict, Store
+from .store import DatabaseUnavailable, RunConflict, scoring_store
 
 STATIC = Path(__file__).resolve().parent / 'static'
 TEMPLATES = Path(__file__).resolve().parent / 'templates'
@@ -26,11 +26,11 @@ class StartRun(BaseModel):
 
 def create_app(settings=None, store=None):
     settings = settings or Settings.from_env()
-    store = store or Store(settings.odbc)
+    store = store or scoring_store(settings.connection)
     sources = Sources(settings)
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
-    accounts = Auth(settings.odbc)
+    accounts = Auth(settings.connection)
 
     def json_only(request: Request):
         if request.headers.get('content-type', '').partition(';')[0].strip().lower() != 'application/json':

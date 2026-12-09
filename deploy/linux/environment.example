@@ -1,6 +1,6 @@
 # Install as /etc/hawkeye/web.env and /etc/hawkeye/worker.env, root:root 0600.
-# Give each service its own SQL credentials.
-HAWKEYE_SQL_CONNECTION='Driver={ODBC Driver 18 for SQL Server};Server=tcp:sql.example.internal,1433;Database=HawkeyeScorer;Encrypt=yes;TrustServerCertificate=no;UID=REPLACE;PWD=REPLACE;'
+# PostgreSQL peer authentication on the local Unix socket.
+HAWKEYE_POSTGRES_URL=postgresql:///hawkeye
 HAWKEYE_DATA_DIR=/var/lib/hawkeye/data
 HAWKEYE_SOURCE_NAME='降落区机位'
 HAWKEYE_DEVICE=cpu

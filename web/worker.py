@@ -14,7 +14,7 @@ from .config import PROJECT, Settings
 from .processing_progress import ProcessingProgress, progress_path
 from .run_log import RunTerminal, snapshot_path
 from .sources import SourceUnavailable, Sources
-from .store import DatabaseUnavailable, Store
+from .store import DatabaseUnavailable, scoring_store
 
 LOG = logging.getLogger('hawkeye.worker')
 RUNTIME = PROJECT / 'runtime'
@@ -257,9 +257,9 @@ def recover(store, settings):
 def main():
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
     settings = Settings.from_env()
-    if not settings.odbc:
-        raise SystemExit('未配置 HAWKEYE_SQL_CONNECTION')
-    store = Store(settings.odbc)
+    if not settings.connection:
+        raise SystemExit('未配置 HAWKEYE_POSTGRES_URL 或 HAWKEYE_SQL_CONNECTION')
+    store = scoring_store(settings.connection)
     if 'YOLO_CONFIG_DIR' not in os.environ:
         os.environ['YOLO_CONFIG_DIR'] = str(settings.data / '.ultralytics')
     with worker_lock(settings.data):

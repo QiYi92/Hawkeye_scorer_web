@@ -14,6 +14,11 @@ class Settings:
     replay: Path | None
     device: str
     preview_rtsp_targets: str = ''
+    postgres: str = ''
+
+    @property
+    def connection(self):
+        return self.postgres or self.odbc
 
     @classmethod
     def from_env(cls):
@@ -29,6 +34,7 @@ class Settings:
             Path(replay).resolve() if replay else None,
             os.getenv('HAWKEYE_DEVICE', 'auto'),
             os.getenv('HAWKEYE_PREVIEW_RTSP_TARGETS', ''),
+            os.getenv('HAWKEYE_POSTGRES_URL', ''),
         )
 
     def run_dir(self, run_id):

@@ -8,6 +8,7 @@ Demo16 的独立 Web 项目。操作员可以从浏览器启动和停止计分�
 - [界面设计规范](DESIGN.md)
 - [登录系统设计](docs/Hawkeye%20Authentication%20Design.docx)
 - [Windows Server 部署与验收](deploy/Windows%20Server.md)
+- [Debian ARM64 与 PostgreSQL 部署](deploy/linux/README.md)
 - [SQL Server 初始化脚本](sql/001_initial.sql)
 
 ## 本地启动

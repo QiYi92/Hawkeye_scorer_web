@@ -2,7 +2,7 @@
 from hashlib import sha256
 from uuid import uuid4
 
-from .store import Store
+from .store import Store, is_postgres
 
 SESSION = '''
     FROM dbo.AuthSessions AS s JOIN dbo.AuthUsers AS u ON u.id = s.user_id
@@ -27,6 +27,13 @@ def release_account_attempt(cursor, name, bucket):
     cursor.execute('UPDATE dbo.AuthThrottle SET attempts = attempts - 1 '
                    'WHERE scope_key = CONVERT(varchar(100), ?) AND window_start = ? AND attempts > 0',
                    'account:' + name, bucket)
+
+
+def auth_store(connection):
+    if is_postgres(connection):
+        from .postgres_auth import PostgresAuthStore
+        return PostgresAuthStore(connection)
+    return AuthStore(connection)
 
 
 class AuthStore(Store):

@@ -34,6 +34,17 @@ def records(cursor):
     return [dict(zip(names, row, strict=True)) for row in cursor.fetchall()]
 
 
+def is_postgres(connection):
+    return bool(connection and connection.startswith(('postgresql://', 'postgres://')))
+
+
+def scoring_store(connection):
+    if is_postgres(connection):
+        from .postgres_store import PostgresStore
+        return PostgresStore(connection)
+    return Store(connection)
+
+
 class Store:
     def __init__(self, connection):
         self.connection = connection
