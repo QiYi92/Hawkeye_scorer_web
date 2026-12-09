@@ -1,0 +1,49 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Hawkeye Web + Worker",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "web.local",
+      "cwd": "${workspaceFolder}",
+      "python": "${workspaceFolder}/.venv/bin/python",
+      "windows": {
+        "python": "${workspaceFolder}/.venv/Scripts/python.exe"
+      },
+      "envFile": "${workspaceFolder}/.env.local",
+      "env": {"HAWKEYE_INSECURE_LOCAL_AUTH": "1"},
+      "console": "integratedTerminal",
+      "subProcess": true
+    },
+    {
+      "name": "Hawkeye Web",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "uvicorn",
+      "args": ["web.app:app", "--host", "127.0.0.1", "--port", "8016", "--no-proxy-headers", "--timeout-graceful-shutdown", "5"],
+      "cwd": "${workspaceFolder}",
+      "python": "${workspaceFolder}/.venv/bin/python",
+      "windows": {
+        "python": "${workspaceFolder}/.venv/Scripts/python.exe"
+      },
+      "envFile": "${workspaceFolder}/.env.local",
+      "env": {"HAWKEYE_INSECURE_LOCAL_AUTH": "1"},
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "Hawkeye Worker",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "web.worker",
+      "cwd": "${workspaceFolder}",
+      "python": "${workspaceFolder}/.venv/bin/python",
+      "windows": {
+        "python": "${workspaceFolder}/.venv/Scripts/python.exe"
+      },
+      "envFile": "${workspaceFolder}/.env.local",
+      "console": "integratedTerminal",
+      "subProcess": true
+    }
+  ]
+}
