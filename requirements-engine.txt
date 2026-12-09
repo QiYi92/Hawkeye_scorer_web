@@ -1,0 +1,8 @@
+# Install the matching torch + torchvision pair for Windows and your GPU first.
+ultralytics==8.4.164
+opencv-python>=4.10,<6
+numpy>=1.26,<3
+scipy>=1.13,<2
+pillow>=10,<13
+lap>=0.5.12,<1
+-r runtime/requirements-demo16.txt

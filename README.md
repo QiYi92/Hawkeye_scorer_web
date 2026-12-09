@@ -1,0 +1,65 @@
+# 鹰眼计分台
+
+Demo16 的独立 Web 项目。操作员可以从浏览器启动和停止计分、查询运行与成绩、播放触地片段，并下载该次运行的 Excel。计分仍使用 Demo16 默认的姿态识别与 Demo15 fusion 落点复核。待复核记录可以带估计分数或留空。
+
+首版面向单固定机位和一个 Windows Server 工作进程。浏览器显示标记后的触地回放。视频源支持 RTSP 和服务器上的 TS 分段。SQL Server 保存运行与成绩，Windows 本地目录保存视频和 Excel。
+
+- [系统设计](docs/System%20Design.docx)
+- [界面设计规范](DESIGN.md)
+- [登录系统设计](docs/Hawkeye%20Authentication%20Design.docx)
+- [Windows Server 部署与验收](deploy/Windows%20Server.md)
+- [SQL Server 初始化脚本](sql/001_initial.sql)
+
+## 本地启动
+
+使用 Python 3.12。先在目标 SQL Server 创建空数据库，依次执行 `sql/001_initial.sql`、`sql/002_auth.sql`、`sql/003_history.sql` 和 `sql/004_segment_counts.sql`，并按部署指南授予应用权限。Web 服务只需 Web 依赖。计分工作进程另外需要 PyTorch、推理依赖和 FFmpeg。
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-web.txt
+# 先按 PyTorch 官方命令安装匹配的 torch 与 torchvision，再安装推理依赖。
+.\.venv\Scripts\python.exe -m pip install -r requirements-engine.txt
+Copy-Item deploy/settings.example.ps1 deploy/settings.local.ps1
+```
+
+在 `deploy/settings.local.ps1` 配置数据库、HTTPS 站点源地址、CSRF 密钥、存储目录和 RTSP 地址。在两个终端分别运行以下命令，并通过 IIS 的 HTTPS 地址访问。
+
+```powershell
+.\deploy\Start-Hawkeye.ps1 -Role Web
+.\deploy\Start-Hawkeye.ps1 -Role Worker
+```
+
+在 VS Code 按 **F5** 启动 **Hawkeye Web + Worker**。它读取 `.env.local`，一起启动网页和计分进程，并启用仅允许回环访问的调试登录。浏览器访问 `http://127.0.0.1:8016`。**Hawkeye Web** 可用于只调试网页，计分任务会等待 Worker 领取。在 macOS 或 Linux 上从终端运行时，可显式设置 `HAWKEYE_INSECURE_LOCAL_AUTH=1`，再用同一回环地址和端口启动 Uvicorn。ODBC 连接需要对应平台的驱动。
+
+## 账号管理
+
+在管理终端临时设置 `HAWKEYE_AUTH_ADMIN_CONNECTION` 为授权的 SQL Server 管理连接。运行 `python -m web.accounts create admin --role admin` 并在提示中输入临时密码。新密码须为 9–128 个字符，至少包含一个英文字母和一个数字。首次登录须在 24 小时内修改密码。运维可用同一命令模块的 `create`、`reset`、`enable`、`disable` 和 `role` 管理账号。
+
+## 视频流总览
+
+在 VS Code 选择 **Hawkeye Web** 启动站点。Web 进程需能在 PATH 中找到 FFmpeg。配置 `HAWKEYE_RTSP_URL` 可预填现有机位地址。纯预览或使用额外机位时，可在 `.env.local` 或部署环境设置 `HAWKEYE_PREVIEW_RTSP_TARGETS`，例如 `camera.example.internal:554,192.168.20.15:8554`。省略端口时使用 554。
+
+在总览页输入 RTSP 地址，点击「播放」可试播，点击「保存」将地址应用于实时预览和实时计分。地址保存在 `HAWKEYE_DATA_DIR/preview-source.json`，Web 服务读写，计分 Worker 在领取每次运行后读取一次。尚未保存地址时，使用 `HAWKEYE_RTSP_URL`。配置 `HAWKEYE_REPLAY_DIR` 时，计分使用指定的 TS 回放目录。要实际计分，请在 VS Code 启动 **Hawkeye Web + Worker**。
+
+## 记分进度
+
+「总片段」在接收有效视频片段时累计。「片段处理队列」包含尚未完成识别的片段，识别结束时扣除。片段统计以段为单位，启用片段计数前的运行显示「—」。「完成记分」统计状态为「已计分」的降落记录，单位为条。
+
+## 历史记分
+
+「历史记分」列出已结束的运行，可查看成绩、触地回放和归档日志。每次运行保留最近 500 条调试日志，启用归档前已经结束的运行可能没有日志。删除会永久移除该次运行、降落成绩、原始与回放视频、Excel 和运行日志。Web 数据库账号需有权删除两张计分表中的记录。升级现有数据库时只需追加执行 `sql/003_history.sql`。
+
+## 运行文件
+
+`HAWKEYE_DATA_DIR/<运行 UUID>/` 下保留 `成绩.xlsx`、Demo16 原始 MP4 和 `browser/` 下的 H.264 副本。浏览器查询 SQL Server，Excel 和原始视频用于存档及恢复。正常结束会清理已接收的临时 TS。RTSP 保留现有的断流重连行为。停止接收后，工作进程仍会处理已接收的视频和未完成的片段。
+
+`runtime/` 是源仓库 Demo16 的代码和配置快照。原始提交为 `8cecd0d`，SCHP 上游提交为 `eb84c432cc697f494d99662a05f2335eb2f26095`。Worker 从本项目的 `runtime/` 加载算法、配置和四份模型权重，部署目录可以单独运行。版本库忽略权重文件，通过 Git 分发时请随部署包提供以下四份权重。
+
+| 源项目文件 | Web 项目文件 |
+| --- | --- |
+| `yolo11n-pose.pt` | `runtime/yolo11n-pose.pt` |
+| `yolo26n-seg.pt` | `runtime/yolo26n-seg.pt` |
+| `models/yolo26n-depth.pt` | `runtime/models/yolo26n-depth.pt` |
+| `models/exp-schp-201908261155-lip.pth` | `runtime/models/exp-schp-201908261155-lip.pth` |
+
+部署时携带整个项目目录及权重。`runtime/requirements-demo15.lock.txt` 记录源项目的验证版本。

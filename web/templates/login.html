@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>登录 · 鹰眼计分台</title>
+  <link rel="stylesheet" href="/static/tokens.css">
+  <link rel="stylesheet" href="/static/dashboard.css">
+  <link rel="stylesheet" href="/static/auth.css">
+  <script src="/static/auth.js" defer></script>
+</head>
+<body>
+  <header class="top"><div class="top-inner">
+    <div class="brand"><span class="mark" aria-hidden="true"></span><span>HAWKEYE</span></div>
+  </div></header>
+  <main class="login-main">
+    <section class="panel login-panel" id="login-view" aria-labelledby="login-title">
+      <h1 id="login-title">登录鹰眼计分台</h1>
+      <form class="credential-form" id="login-form" action="/login" method="post">
+        <label for="username">账号</label>
+        <input id="username" name="username" autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="32" required>
+        <label for="login-password">密码</label>
+        <input id="login-password" name="password" type="password" autocomplete="current-password" maxlength="128" required>
+        <p class="auth-feedback" id="login-message" role="status"></p>
+        <button class="primary" type="submit">登录</button>
+      </form>
+    </section>
+    <section class="panel login-panel" id="password-view" aria-labelledby="password-title" hidden>
+      <h1 id="password-title">修改临时密码</h1>
+      <form class="credential-form" id="password-form" action="/login" method="post">
+        <label for="current-password">临时密码</label>
+        <input id="current-password" name="currentPassword" type="password" autocomplete="current-password" maxlength="128" required>
+        <label for="new-password">新密码</label>
+        <input id="new-password" name="newPassword" type="password" autocomplete="new-password" minlength="9" maxlength="128" aria-describedby="new-password-hint" required>
+        <p class="muted" id="new-password-hint">至少 9 位，包含英文字母和数字。</p>
+        <p id="password-message" class="auth-feedback" role="status"></p>
+        <div class="credential-actions">
+          <button id="forced-logout" class="secondary" type="button">退出登录</button>
+          <button class="primary" type="submit">保存新密码</button>
+        </div>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

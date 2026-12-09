@@ -1,0 +1,20 @@
+[Unit]
+Description=Hawkeye scoring worker
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=hawkeye
+Group=hawkeye
+WorkingDirectory=/srv/hawkeye/current
+EnvironmentFile=/etc/hawkeye/worker.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=YOLO_CONFIG_DIR=/var/lib/hawkeye/data/ultralytics
+ExecStart=/srv/hawkeye/current/.venv/bin/python -m web.worker
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,22 @@
+.venv/
+.env.local
+__pycache__/
+*.py[cod]
+.DS_Store
+data/
+*.local.ps1
+runtime/.cache/
+runtime/models/*.pt
+runtime/models/*.pth
+runtime/*.pt
+
+# Local environment, TLS and SSH credentials
+.env
+.env.*
+!.env.example
+/auto.crt
+*.key
+*.pem
+*.p12
+*.pfx
+**/.ssh/

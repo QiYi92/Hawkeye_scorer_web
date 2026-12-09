@@ -1,0 +1,10 @@
+<service>
+  <id>HawkeyeWeb</id>
+  <name>Hawkeye Scorer Web</name>
+  <description>Demo16 scoring console and media API</description>
+  <executable>%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe</executable>
+  <arguments>-NoProfile -NonInteractive -File "%BASE%\Start-Hawkeye.ps1" -Role Web</arguments>
+  <startmode>Automatic</startmode>
+  <onfailure action="restart" delay="10 sec" />
+  <log mode="roll" />
+</service>

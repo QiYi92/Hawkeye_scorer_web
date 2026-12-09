@@ -1,0 +1,98 @@
+:root {
+  color-scheme: light;
+
+  /* Surfaces and text */
+  --color-canvas: #f6f9fc;
+  --color-surface: #ffffff;
+  --color-text: #0a2540;
+  --color-muted: #425466;
+  --color-divider: #e3eaf2;
+  --color-control-border: #8092aa;
+  --color-table-header: #f0f4f9;
+  --color-brand-surface: #0a2540;
+  --color-brand-text: #deebff;
+  --color-brand-mark: #a7a2ff;
+  --color-viewer: #0a2540;
+  --color-viewer-text: #dee9f8;
+  --color-viewer-mark: #748da9;
+
+  /* Actions and selection */
+  --color-action: #635bff;
+  --color-action-hover: #5851ea;
+  --color-on-action: #ffffff;
+  --color-selected: #f0efff;
+  --color-focus: #635bff;
+  --color-grid: rgba(99, 91, 255, .10);
+  --color-mesh-violet: rgba(99, 91, 255, .22);
+  --color-mesh-lilac: rgba(122, 115, 255, .14);
+  --color-mesh-cyan: rgba(0, 212, 255, .16);
+  --color-card-glint: rgba(99, 91, 255, .055);
+
+  /* Elevation and motion */
+  --shadow-card: 0 2px 4px rgba(10, 37, 64, .04), 0 8px 16px rgba(10, 37, 64, .08);
+  --shadow-card-hover: 0 4px 8px rgba(10, 37, 64, .06), 0 16px 32px rgba(10, 37, 64, .10);
+  --shadow-action: 0 2px 5px rgba(99, 91, 255, .40), inset 0 1px 0 rgba(255, 255, 255, .20);
+  --shadow-action-hover: 0 4px 10px rgba(99, 91, 255, .40), inset 0 1px 0 rgba(255, 255, 255, .20);
+  --shadow-action-active: inset 0 2px 4px rgba(10, 37, 64, .24);
+  --motion-action: 300ms ease-out;
+  --motion-card: 400ms ease-out;
+  --motion-sidebar: 200ms ease-out;
+  --motion-page: 300ms ease-out;
+
+  /* Feedback */
+  --color-success: #0d6953;
+  --color-success-indicator: #56d1a7;
+  --color-warning: #63420a;
+  --color-warning-surface: #fff3dc;
+  --color-warning-border: #c18832;
+  --color-warning-indicator: #e6ad57;
+  --color-danger: #9a2634;
+  --color-danger-surface: #fff1f2;
+  --color-danger-border: #b65f6b;
+  --opacity-disabled: .58;
+
+  /* Typography */
+  --font-ui: "Inter", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --text-small: .875rem;
+  --text-body: 1rem;
+  --text-section: 1.25rem;
+  --text-title: clamp(2rem, 4vw, 2.75rem);
+  --leading-body: 1.6;
+  --leading-title: 1.15;
+  --leading-heading: 1.35;
+  --weight-regular: 400;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+  --tracking-title: -.02em;
+  --tracking-brand: .16em;
+
+  /* Eight-pixel layout rhythm, with smaller component increments */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  /* Shape and dimensions */
+  --radius-control: 8px;
+  --radius-panel: 12px;
+  --radius-round: 50%;
+  --border-width: 1px;
+  --focus-width: 3px;
+  --focus-offset: 2px;
+  --size-control: 44px;
+  --size-control-compact: 32px;
+  --size-panel-header: 64px;
+  --size-app-header: 64px;
+  --size-shell: 1120px;
+  --size-sidebar: 192px;
+  --size-sidebar-compact: 64px;
+  --size-grid: 40px;
+  --size-grid-band: min(620px, 85vh);
+  --ratio-live: 16 / 9;
+  --ratio-review: 16 / 10;
+}

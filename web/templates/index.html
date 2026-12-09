@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>鹰眼计分台</title>
+  <link rel="stylesheet" href="/static/tokens.css?v=preview-16x9">
+  <link rel="stylesheet" href="/static/vendor/plyr-3.8.5/plyr.css">
+  <link rel="stylesheet" href="/static/dashboard.css?v=processing-progress">
+  <link rel="stylesheet" href="/static/auth.css?v=sidebar-dock">
+  <script src="/static/auth.js" defer></script>
+  <script src="/static/dashboard.js?v=processing-progress" defer></script>
+  <script src="/static/preview.js?v=scoring-history" defer></script>
+  <script src="/static/vendor/plyr-3.8.5/plyr.min.js" defer></script>
+  <script src="/static/history.js?v=compact-player" defer></script>
+</head>
+<body>
+  <header class="top"><div class="top-inner">
+    <div class="brand"><span class="mark" aria-hidden="true"></span><span>HAWKEYE</span></div>
+    <span id="connection" class="connection" role="status" hidden>正在连接</span>
+  </div></header>
+  <div class="app-layout">
+    <aside class="sidebar">
+      <button id="sidebar-toggle" class="sidebar-toggle" type="button" aria-label="收起侧栏"
+        title="收起侧栏" aria-controls="sidebar-nav" aria-expanded="true">
+        <svg class="sidebar-toggle-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <rect x="3" y="4" width="18" height="16" rx="3"/>
+          <path d="M8.5 4v16"/>
+        </svg>
+      </button>
+      <nav id="sidebar-nav" class="sidebar-nav" aria-label="主导航">
+        <a id="nav-preview" href="#preview" aria-current="page">
+          <svg class="sidebar-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3z"/>
+          </svg>
+          <span class="sidebar-label">视频流总览</span>
+        </a>
+        <a id="nav-scoring" href="#scoring">
+          <svg class="sidebar-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M5 19h14M7 15v-3m5 3V5m5 10V9"/>
+          </svg>
+          <span class="sidebar-label">鹰眼计分台</span>
+        </a>
+        <a id="nav-history" href="#history">
+          <svg class="sidebar-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M3 11a9 9 0 1 1 2.6 6.4M3 6v5h5m4-4v5l3 2"/>
+          </svg>
+          <span class="sidebar-label">历史记分</span>
+        </a>
+      </nav>
+      <div class="sidebar-account">
+        <p id="account-message" class="auth-feedback" role="status"></p>
+        <details id="account-menu" hidden>
+          <summary class="account-control">
+            <span id="account-avatar" class="account-avatar" aria-hidden="true"></span>
+            <span id="account-name" class="account-name"></span>
+            <span class="account-more" aria-hidden="true">···</span>
+          </summary>
+          <div class="account-popover">
+            <button id="open-password" type="button">修改密码</button>
+            <button id="account-logout" type="button">退出登录</button>
+            <p id="account-action-message" class="auth-feedback" role="status"></p>
+          </div>
+        </details>
+      </div>
+    </aside>
+    <main>
+      <section id="preview" aria-labelledby="preview-title">
+        <div class="heading preview-heading">
+          <h1 id="preview-title">视频流总览</h1>
+          <form id="preview-form" class="preview-form" novalidate>
+            <label for="preview-url">RTSP 视频流地址</label>
+            <div class="preview-controls">
+              <input id="preview-url" type="text" inputmode="url" autocomplete="off" spellcheck="false" aria-describedby="preview-message"
+                autocapitalize="off" maxlength="2048" placeholder="rtsp://camera.example:554/live" required>
+              <button id="save-preview" class="secondary" type="button">保存</button>
+              <button id="toggle-preview" class="primary" type="submit">播放</button>
+            </div>
+            <p id="preview-message" class="muted" role="status" hidden></p>
+          </form>
+        </div>
+        <div class="preview-stage">
+          <div class="panel preview-panel">
+            <div class="panel-head">
+              <h2>实时预览</h2>
+              <span id="preview-status" class="muted" role="status">未播放</span>
+            </div>
+            <div class="viewer preview-viewer">
+              <img id="preview-frame" alt="机位实时画面" hidden>
+              <div id="preview-empty" class="viewer-empty">
+                <span class="reticle" aria-hidden="true"></span>
+                <p>输入 RTSP 地址后点击播放</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section id="scoring" aria-labelledby="scoring-title" hidden>
+        <div class="heading">
+          <div><h1 id="scoring-title">鹰眼计分台</h1><p>滑翔伞定点降落计分与触地回放</p></div>
+          <form id="start-form" class="controls">
+            <label for="duration">接收时长</label>
+            <select id="duration"><option value="300">5 分钟</option><option value="60">1 分钟</option>
+              <option value="1800">30 分钟</option><option value="custom">自定义</option>
+              <option value="">持续运行</option></select>
+            <div id="custom-duration" class="custom-duration" hidden>
+              <input id="duration-seconds" type="number" inputmode="numeric" min="1" max="86400" step="1"
+                aria-label="自定义接收时长（秒）" required disabled>
+              <label for="duration-seconds">秒</label>
+            </div>
+            <button id="start" class="primary" type="submit" disabled>开始计分</button>
+            <button id="stop" type="button" class="stop" hidden>停止当前接收</button>
+          </form>
+        </div>
+        <p class="notice" id="notice" role="status" hidden></p>
+        <section class="runbar" aria-label="运行状态">
+          <div><span class="label">视频来源</span><strong id="source">—</strong></div>
+          <div><span class="label">运行状态</span><strong id="state">—</strong></div>
+          <div><label class="label" for="progress">已接收视频</label><strong id="elapsed">—</strong><progress id="progress" hidden></progress></div>
+          <div><span class="label">总片段</span><strong id="total-segments">—</strong></div>
+          <div><span class="label">片段处理队列</span><strong id="pending-scoring">—</strong></div>
+          <div><span class="label">完成记分</span><strong id="completed-scoring">—</strong></div>
+        </section>
+        <section class="processing-status" aria-label="片段处理进度">
+          <div class="processing-labels" aria-live="polite">
+            <span id="processing-stage">【待开始】</span>
+            <span id="processing-detail">等待开始计分</span>
+          </div>
+          <progress id="processing-meter" max="1" value="0" aria-labelledby="processing-stage processing-detail"></progress>
+        </section>
+        <div class="workspace">
+          <section class="panel review" aria-labelledby="review-title">
+            <div class="panel-head"><h2 id="review-title">触地回放</h2><span id="clip-label" class="muted"></span></div>
+            <div class="viewer">
+              <video id="clip" controls playsinline preload="metadata" hidden></video>
+              <div id="no-clip" class="viewer-empty">
+                <span class="reticle" aria-hidden="true"></span>
+                <p>选择一条成绩查看触地画面</p>
+              </div>
+            </div>
+          </section>
+          <section class="panel scores" aria-labelledby="scores-title">
+            <div class="panel-head">
+              <h2 id="scores-title">降落成绩</h2>
+              <div class="score-actions">
+                <span id="score-export"><a id="workbook" class="export" hidden>下载 Excel</a></span>
+                <button id="score-view-toggle" class="secondary" type="button" aria-controls="score-results score-terminal">调试终端</button>
+              </div>
+            </div>
+            <div id="score-results">
+              <div class="history"><label for="run">运行记录</label><select id="run" disabled><option value="">暂无运行</option></select></div>
+              <div class="counts"><span><b id="total">—</b> 条降落记录</span><span><b id="pending">—</b> 条待复核或确认</span></div>
+              <div class="table-scroll">
+                <table><thead><tr><th scope="col">运动员</th><th scope="col">触地</th><th scope="col">分数</th><th scope="col">状态</th></tr></thead>
+                  <tbody id="rows"></tbody></table>
+                <p id="no-rows" class="empty">成绩将在计分开始后显示</p>
+              </div>
+              <button id="more" class="secondary more" type="button" hidden>加载较早成绩</button>
+            </div>
+            <div id="score-terminal" hidden>
+              <p id="terminal-status" class="muted terminal-status" role="status">暂无进行中的计分任务</p>
+              <div id="terminal-lines" class="terminal-lines" role="region" aria-label="Demo16 运行日志" tabindex="0">
+                <p id="terminal-hint">开始计分后，此处将显示 Demo16 运行信息。</p>
+                <div id="terminal-entries"></div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </section>
+      <section id="history-page" aria-labelledby="history-title" hidden>
+        <div class="heading">
+          <h1 id="history-title">历史记分</h1>
+          <button id="history-refresh" class="secondary" type="button">刷新</button>
+          <div id="history-detail-actions" class="score-actions" hidden>
+            <button id="history-open-log" class="secondary" type="button" aria-haspopup="dialog" aria-controls="history-log-dialog">运行日志</button>
+            <a id="history-back" class="export" href="#history">返回历史列表</a>
+          </div>
+        </div>
+        <p id="history-message" class="notice" role="status" hidden></p>
+        <section id="history-list" class="panel" aria-label="历史运行">
+          <div class="table-scroll">
+            <table class="history-table"><thead><tr>
+              <th scope="col">运行时间</th><th scope="col">视频来源</th><th scope="col">接收时长</th>
+              <th scope="col">降落记录</th><th scope="col">状态</th><th scope="col">操作</th>
+            </tr></thead><tbody id="history-runs"></tbody></table>
+          </div>
+          <p id="history-empty" class="empty" hidden>暂无已结束的计分运行</p>
+          <div class="history-pagination" id="history-pages" hidden>
+            <button id="history-prev" class="secondary" type="button">上一页</button>
+            <span id="history-page-number" class="muted"></span>
+            <button id="history-next" class="secondary" type="button">下一页</button>
+          </div>
+        </section>
+        <div id="history-detail" class="history-detail" hidden>
+          <section class="panel" aria-labelledby="history-scores-title">
+            <div class="panel-head">
+              <div><h2 id="history-scores-title">降落成绩</h2><p id="history-run-info" class="muted"></p></div>
+              <a id="history-workbook" class="export" hidden>下载 Excel</a>
+            </div>
+            <div class="table-scroll">
+              <table class="history-table"><thead><tr>
+                <th scope="col">运动员</th><th scope="col">触地</th><th scope="col">分数</th>
+                <th scope="col">状态</th><th scope="col">视频回放</th>
+              </tr></thead><tbody id="history-scores"></tbody></table>
+            </div>
+            <p id="history-no-scores" class="empty" hidden>本次运行暂无降落记录</p>
+            <button id="history-more" class="secondary more" type="button" hidden>加载较早成绩</button>
+          </section>
+        </div>
+      </section>
+    </main>
+  </div>
+  <dialog id="history-delete-dialog" class="panel password-dialog" aria-labelledby="history-delete-title" aria-describedby="history-delete-text history-delete-scope">
+    <h2 id="history-delete-title">永久删除计分记录</h2>
+    <p id="history-delete-text" class="muted"></p>
+    <p id="history-delete-scope">将永久删除该次运行及全部降落成绩、原始视频片段与回放、Excel 成绩表和运行日志。删除后无法恢复。</p>
+    <p id="history-delete-error" class="auth-feedback" role="status"></p>
+    <div class="credential-actions">
+      <button id="history-delete-cancel" class="secondary" type="button" autofocus>取消</button>
+      <button id="history-delete-confirm" class="stop" type="button">永久删除</button>
+    </div>
+  </dialog>
+  <dialog id="history-log-dialog" class="panel history-dialog history-log-dialog" aria-labelledby="history-log-title">
+    <div id="history-log-handle" class="panel-head">
+      <h2 id="history-log-title">运行日志</h2>
+      <button id="history-log-close" class="secondary" type="button" autofocus>关闭</button>
+    </div>
+    <div id="history-log" class="terminal-lines" role="region" aria-label="历史运行日志" tabindex="0"></div>
+  </dialog>
+  <dialog id="history-video-dialog" class="panel history-dialog history-video-dialog" aria-labelledby="history-video-title">
+    <div id="history-video-window" class="history-video-window">
+      <div id="history-video-handle" class="panel-head">
+        <h2 id="history-video-title">触地回放</h2>
+        <div class="history-video-actions">
+          <button id="history-video-fullscreen" type="button" aria-label="全屏" aria-pressed="false" title="全屏">
+            <svg class="enter-fullscreen" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H4v5m11-5h5v5m0 6v5h-5m-6 0H4v-5"/></svg>
+            <svg class="exit-fullscreen" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h5V4m6 0v5h5m0 6h-5v5m-6 0v-5H4"/></svg>
+          </button>
+          <button id="history-video-close" type="button" aria-label="关闭" title="关闭" autofocus>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="history-video-stage">
+        <video id="history-video" controls playsinline preload="metadata"></video>
+      </div>
+      <p id="history-video-error" class="notice" role="status" hidden>回放暂不可用</p>
+    </div>
+  </dialog>
+  <dialog id="password-dialog" class="panel password-dialog" aria-labelledby="password-title">
+    <h2 id="password-title">修改密码</h2>
+    <form class="credential-form" id="password-form" action="/login" method="post">
+      <label for="current-password">当前密码</label>
+      <input id="current-password" name="currentPassword" type="password" autocomplete="current-password" maxlength="128" required>
+      <label for="new-password">新密码</label>
+      <input id="new-password" name="newPassword" type="password" autocomplete="new-password" minlength="9" maxlength="128" aria-describedby="new-password-hint" required>
+      <p class="muted" id="new-password-hint">至少 9 位，包含英文字母和数字。保存后需重新登录。</p>
+      <p id="password-message" class="auth-feedback" role="status"></p>
+      <div class="credential-actions">
+        <button id="cancel-password" class="secondary" type="button">取消</button>
+        <button class="primary" type="submit">保存新密码</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

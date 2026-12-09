@@ -1,0 +1,265 @@
+.login-main {
+  display: grid;
+  place-items: start center;
+}
+
+.login-panel,
+.password-dialog {
+  width: min(100%, 440px);
+  padding: var(--space-8);
+  color: var(--color-text);
+}
+
+.login-panel h1 {
+  font-size: var(--text-section);
+}
+
+.credential-form {
+  display: grid;
+  gap: var(--space-2);
+  margin-top: var(--space-5);
+}
+
+.credential-form label:not(:first-child) {
+  margin-top: var(--space-2);
+}
+
+.credential-form input {
+  width: 100%;
+}
+
+.password-field {
+  position: relative;
+}
+
+.password-field input {
+  padding-inline-end: calc(var(--size-control) + var(--space-2));
+}
+
+.password-field input::-ms-reveal {
+  display: none;
+}
+
+.password-visibility {
+  position: absolute;
+  inset-block: var(--border-width);
+  inset-inline-end: var(--border-width);
+  display: grid;
+  place-items: center;
+  width: var(--size-control);
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  color: var(--color-muted);
+  background: transparent;
+}
+
+.password-visibility:hover {
+  color: var(--color-action-hover);
+  background: var(--color-selected);
+}
+
+.password-visibility svg {
+  width: var(--space-5);
+  height: var(--space-5);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.password-eye-slash {
+  display: none;
+}
+
+.password-visibility[data-visible="true"] .password-eye-slash {
+  display: block;
+}
+
+.credential-form > .primary {
+  margin-top: var(--space-2);
+}
+
+.credential-actions {
+  display: flex;
+  justify-content: end;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.auth-feedback {
+  color: var(--color-danger);
+  font-size: var(--text-small);
+}
+
+.auth-feedback:empty {
+  display: none;
+}
+
+.password-dialog {
+  max-width: calc(100% - 2 * var(--space-4));
+  max-height: calc(100% - 2 * var(--space-4));
+  overflow-y: auto;
+}
+
+.password-dialog::backdrop {
+  background: rgba(10, 37, 64, .38);
+}
+
+.password-dialog:hover:not(:focus-within),
+.login-panel:hover:not(:focus-within) {
+  transform: none;
+}
+
+.sidebar-account {
+  margin-block-start: auto;
+  min-width: 0;
+}
+
+.sidebar {
+  position: sticky;
+  inset-block-start: var(--size-app-header);
+  align-self: start;
+  block-size: calc(100dvh - var(--size-app-header));
+  min-block-size: min-content;
+  grid-template-rows: auto auto minmax(min-content, 1fr);
+  z-index: 1;
+}
+
+@media (width > 890px) {
+  html:has(.app-layout) {
+    scroll-padding-block-start: var(--size-app-header);
+  }
+
+  .top:has(+ .app-layout) {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 2;
+  }
+}
+
+#account-menu {
+  position: relative;
+}
+
+.account-control {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--size-control);
+  padding-inline: var(--space-2);
+  border-radius: var(--radius-control);
+  background: var(--color-canvas);
+  cursor: pointer;
+  list-style: none;
+}
+
+.account-control::-webkit-details-marker {
+  display: none;
+}
+
+.account-control:hover,
+#account-menu[open] .account-control {
+  background: var(--color-selected);
+}
+
+.account-control:focus-visible {
+  outline: var(--focus-width) solid var(--color-focus);
+  outline-offset: var(--focus-offset);
+}
+
+.account-avatar {
+  display: grid;
+  flex: 0 0 var(--size-control-compact);
+  place-items: center;
+  height: var(--size-control-compact);
+  border-radius: var(--radius-round);
+  background: var(--color-action);
+  color: var(--color-on-action);
+  font-weight: var(--weight-semibold);
+}
+
+.account-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-small);
+  font-weight: var(--weight-semibold);
+}
+
+.account-more {
+  margin-inline-start: auto;
+  color: var(--color-muted);
+}
+
+[data-sidebar-collapsed] .account-control {
+  justify-content: center;
+  padding-inline: 0;
+}
+
+[data-sidebar-collapsed] :is(.account-name, .account-more) {
+  display: none;
+}
+
+.account-popover {
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block-end: calc(100% + var(--space-2));
+  width: 168px;
+  padding: var(--space-1);
+  border: var(--border-width) solid var(--color-divider);
+  border-radius: var(--radius-panel);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
+}
+
+[data-sidebar-collapsed] .account-popover {
+  inset-inline-start: calc(100% + var(--space-2));
+  inset-block-end: 0;
+}
+
+.account-popover button {
+  display: block;
+  width: 100%;
+  border: 0;
+  text-align: start;
+  color: var(--color-text);
+  background: var(--color-surface);
+}
+
+.account-popover button:hover {
+  background: var(--color-selected);
+}
+
+.account-popover .auth-feedback {
+  padding: var(--space-1);
+}
+
+@media (max-width: 890px) {
+  .sidebar {
+    position: relative;
+    inset-block-start: auto;
+    block-size: auto;
+  }
+
+  .sidebar-account {
+    margin: 0 0 0 auto;
+  }
+
+  .account-control {
+    padding-inline: var(--space-1);
+  }
+
+  :is(.account-name, .account-more) {
+    display: none;
+  }
+
+  .account-popover,
+  [data-sidebar-collapsed] .account-popover {
+    inset-inline-start: auto;
+    inset-inline-end: 0;
+    inset-block-start: calc(100% + var(--space-2));
+    inset-block-end: auto;
+  }
+}

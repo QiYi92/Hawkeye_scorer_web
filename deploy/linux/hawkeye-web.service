@@ -1,0 +1,19 @@
+[Unit]
+Description=Hawkeye scoring web server
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=hawkeye
+Group=hawkeye
+WorkingDirectory=/srv/hawkeye/current
+EnvironmentFile=/etc/hawkeye/web.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/srv/hawkeye/current/.venv/bin/python -m uvicorn web.app:app --host 127.0.0.1 --port 8016 --workers 1 --proxy-headers --forwarded-allow-ips 127.0.0.1 --timeout-graceful-shutdown 5
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

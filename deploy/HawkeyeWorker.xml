@@ -1,0 +1,10 @@
+<service>
+  <id>HawkeyeWorker</id>
+  <name>Hawkeye Scorer Worker</name>
+  <description>Demo16 RTSP ingest, inference, and scoring</description>
+  <executable>%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe</executable>
+  <arguments>-NoProfile -NonInteractive -File "%BASE%\Start-Hawkeye.ps1" -Role Worker</arguments>
+  <startmode>Automatic</startmode>
+  <onfailure action="restart" delay="10 sec" />
+  <log mode="roll" />
+</service>
