@@ -45,7 +45,8 @@ def capture_command(url, destination):
         # Camera HEVC can use open GOPs and leave the initial RTP PTS unset.
         # Closed, lossless segments keep the decoded frames independently readable.
         '-vf', 'select=key+selected_n,setpts=PTS-STARTPTS',
-        '-fps_mode', 'passthrough', '-enc_time_base', 'demux',
+        # FFmpeg 5.1 uses -1 to select the source time base.
+        '-fps_mode', 'passthrough', '-enc_time_base', '-1',
         '-c:v', 'libx264', '-preset', 'ultrafast', '-qp', '0',
         '-force_key_frames', 'expr:gte(t,n_forced*2)',
         '-f', 'segment', '-segment_time', '2', '-segment_format', 'mpegts',
