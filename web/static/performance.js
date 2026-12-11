@@ -1,10 +1,8 @@
 (() => {
   const get = (id) => document.getElementById(id);
-  const cards = Array.from(document.querySelectorAll('.metric-card'), (element) => ({
-    element, canvas: element.querySelector('canvas'), span: 'second', points: [], selected: null,
-    tooltip: element.querySelector('.metric-tooltip'), reader: element.querySelector('.metric-reader'),
-  }));
-  const metricNames = ['cpu', 'gpu', 'memory'];
+  const cards = [];
+  let deviceSignature;
+  const metricNames = ['cpu', 'gpu', 'memory', 'vram'];
   const units = {second: '秒', minute: '分钟', hour: '小时'};
   const clock = new Intl.DateTimeFormat('zh-CN', {hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false});
   const recordTime = new Intl.DateTimeFormat('zh-CN', {month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false});
@@ -33,6 +31,56 @@
     for (const button of container.querySelectorAll('[data-span]')) {
       button.setAttribute('aria-pressed', String(button.dataset.span === span));
     }
+  }
+
+  function size(bytes) {
+    return bytes == null ? '—' : (bytes / 2 ** 30).toFixed(1) + ' GiB';
+  }
+
+  function capacity(used, total) {
+    return total == null ? '' : size(used) + ' / ' + size(total);
+  }
+
+  function syncDeviceCards(devices) {
+    const keys = devices.map(({id}) => id);
+    const signature = JSON.stringify(keys);
+    if (signature === deviceSignature) return;
+    deviceSignature = signature;
+    for (const card of cards.filter((item) => item.element.dataset.device)) {
+      observer.unobserve(card.canvas);
+      card.element.remove();
+      cards.splice(cards.indexOf(card), 1);
+    }
+    const definitions = devices.length ? devices.flatMap((device) => [
+      {key: 'gpu:' + device.id, label: 'GPU 使用率', kind: 'gpu', id: device.id},
+      {key: 'vram:' + device.id, label: '显存占用', kind: 'vram', id: device.id},
+    ]) : [{key: 'gpu', label: 'GPU 使用率', kind: 'gpu', id: 'unavailable'}];
+    for (const [index, definition] of definitions.entries()) {
+      const element = get('performance-device-card').content.firstElementChild.cloneNode(true);
+      element.dataset.metric = definition.key;
+      element.dataset.kind = definition.kind;
+      element.dataset.device = definition.id;
+      const title = element.querySelector('h2');
+      title.id = 'gpu-metric-title-' + index;
+      title.textContent = definition.label + (devices.length > 1 ? ' · GPU ' + (Math.floor(index / 2) + 1) : '');
+      element.setAttribute('aria-labelledby', title.id);
+      element.querySelector('canvas').setAttribute('aria-label', title.textContent + '趋势图，用左右方向键查看采样点');
+      element.querySelector('.metric-switch').setAttribute('aria-label', title.textContent + '时间跨度');
+      get('performance-charts').append(element);
+      bindCard(element);
+    }
+  }
+
+  function describe(card, data) {
+    const {metric, kind, device: key} = card.element.dataset;
+    const hardware = data.hardware;
+    if (metric === 'cpu') return hardware?.cpu_model || '等待采样';
+    if (metric === 'memory') return capacity(hardware?.memory_used_bytes, hardware?.memory_total_bytes) || '等待采样';
+    const device = hardware?.gpus.find((item) => item.id === key);
+    if (!device) return data.gpu_label;
+    if (kind === 'gpu') return device.name + (device.usage == null ? ' · 占用率不可用' : '');
+    if (device.shared) return device.name + ' · 与系统共享内存';
+    return device.name + ' · ' + (capacity(device.used_bytes, device.total_bytes) || '显存数据不可用');
   }
 
   function graph(card) {
@@ -132,12 +180,12 @@
         throw error;
       }
       if (ticket !== sequence || signal.aborted || !live()) return true;
-      for (const card of group) {
+      syncDeviceCards(data.hardware?.gpus || []);
+      for (const card of cards.filter((item) => item.span === span)) {
         const metric = card.element.dataset.metric;
         card.points = data.points;
         card.element.querySelector('.metric-value').textContent = percent(data.latest?.[metric]);
-        card.element.querySelector('.metric-source').textContent = metric === 'gpu'
-          ? data.gpu_label : data.latest ? '' : '等待采样';
+        card.element.querySelector('.metric-source').textContent = describe(card, data);
         graph(card);
       }
       return data.history_available;
@@ -227,7 +275,12 @@
   }
 
   const observer = new ResizeObserver(() => { if (live()) cards.forEach(graph); });
-  for (const card of cards) {
+  function bindCard(element) {
+    const card = {
+      element, canvas: element.querySelector('canvas'), span: 'second', points: [], selected: null,
+      tooltip: element.querySelector('.metric-tooltip'), reader: element.querySelector('.metric-reader'),
+    };
+    cards.push(card);
     observer.observe(card.canvas);
     const switcher = card.element.querySelector('.metric-switch');
     switcher.addEventListener('click', (event) => {
@@ -258,6 +311,9 @@
       graph(card);
     });
   }
+
+  for (const element of document.querySelectorAll('.metric-card')) bindCard(element);
+  syncDeviceCards([]);
 
   get('performance-history-span').addEventListener('click', (event) => {
     const button = event.target.closest('[data-span]');

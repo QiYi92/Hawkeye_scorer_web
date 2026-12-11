@@ -1,6 +1,17 @@
 /* Shared browser session transport. The session cookie stays HttpOnly. */
 (() => {
   let profile;
+  const version = document.getElementById('account-version');
+  if (version) {
+    fetch('/static/version.txt', {cache: 'no-cache'}).then(async (response) => {
+      if (!response.ok) return;
+      const label = (await response.text()).trim();
+      if (/^ver\d+\.\d+\.\d+$/.test(label)) {
+        version.textContent = label;
+        version.hidden = false;
+      }
+    }).catch(() => {});
+  }
   const goToLogin = () => location.replace('/login');
 
   async function me() {

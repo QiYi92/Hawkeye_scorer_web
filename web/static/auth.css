@@ -263,3 +263,9 @@
     inset-block-end: auto;
   }
 }
+
+.account-version {
+  padding: var(--space-1) var(--space-2);
+  font-size: .75rem;
+  font-variant-numeric: tabular-nums;
+}

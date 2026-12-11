@@ -30,12 +30,19 @@
   --metric-color: #168365;
 }
 
-.metric-card[data-metric="gpu"] {
+.metric-card[data-kind="gpu"] {
   --metric-color: #aa6b09;
 }
 
 .metric-card[data-metric="memory"] {
   --metric-color: #2865ce;
+}
+
+.metric-card[data-kind="vram"] {
+  --metric-color: var(--color-action-hover);
+}
+
+.metric-card:last-child:nth-child(odd) {
   grid-column: 1 / -1;
 }
 
@@ -146,15 +153,21 @@
   }
 
   #performance-history:has(#performance-phase-column:not([hidden])) th:first-child {
-    width: 26%;
+    width: 23%;
   }
 
   #performance-history:has(#performance-phase-column:not([hidden])) th:last-child {
-    width: 32%;
+    width: 29%;
   }
 
   #performance-history:has(#performance-phase-column:not([hidden])) td:is(:first-child, :last-child) {
     white-space: normal;
     overflow-wrap: anywhere;
+  }
+}
+
+@media (max-width: 540px) {
+  #performance-history:has(#performance-phase-column:not([hidden])) :is(th, td) {
+    padding-inline: var(--space-1);
   }
 }

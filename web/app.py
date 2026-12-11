@@ -21,6 +21,7 @@ from .store import DatabaseUnavailable, RunConflict, scoring_store
 
 STATIC = Path(__file__).resolve().parent / 'static'
 TEMPLATES = Path(__file__).resolve().parent / 'templates'
+VERSION = (STATIC / 'version.txt').read_text(encoding='ascii').strip()
 
 
 class StartRun(BaseModel):
@@ -42,7 +43,7 @@ def create_app(settings=None, store=None):
         finally:
             monitor.stop()
 
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan, version=VERSION)
 
     accounts = Auth(settings.connection)
 
@@ -111,7 +112,7 @@ def create_app(settings=None, store=None):
             rows = monitor.history(width, count)
         except (OSError, SQLiteError):
             raise HTTPException(503, '性能历史暂不可用') from None
-        if not any(any(row[key] is not None for key in ('cpu', 'gpu', 'memory')) for row in rows):
+        if not any(any(row[key] is not None for key in ('cpu', 'gpu', 'memory', 'vram')) for row in rows):
             return {'rows': [], 'pages': 0}
         start = (page - 1) * 60
         return {'rows': rows[::-1][start:start + 60], 'pages': (count + 59) // 60}

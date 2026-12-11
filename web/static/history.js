@@ -84,6 +84,8 @@
     link.className = 'export';
     link.textContent = date(run.created_at);
     row.insertCell().append(link);
+    const elapsed = Date.parse(run.finished_at) - Date.parse(run.started_at);
+    row.insertCell().textContent = Number.isFinite(elapsed) && elapsed >= 0 ? (elapsed / 1000).toFixed(1) + ' 秒' : '—';
     row.insertCell().textContent = run.source_name;
     row.insertCell().textContent = run.media_seconds.toFixed(1) + ' 秒';
     row.insertCell().textContent = run.landing_count;
