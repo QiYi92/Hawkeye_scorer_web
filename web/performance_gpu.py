@@ -79,8 +79,10 @@ def mac_devices(name):
         if isinstance(model, bytes):
             model = model.decode(errors='replace').strip('\x00')
         model = model or (name + ' GPU' if platform.machine() == 'arm64' else item.get('IOClass', 'macOS GPU'))
+        shared = platform.machine() == 'arm64'
         devices.append(gpu_device(f'mac-{index}', model, numeric(stats.get('Device Utilization %')),
-                                  shared=platform.machine() == 'arm64'))
+                                  used=numeric(stats.get('In use system memory')) if shared else None,
+                                  shared=shared))
     return devices
 
 

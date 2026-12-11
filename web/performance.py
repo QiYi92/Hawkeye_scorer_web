@@ -12,6 +12,7 @@ from .performance_gpu import GPUReader
 from .processing_progress import current_algorithm
 
 METRICS = ('cpu', 'gpu', 'memory', 'vram')
+DEVICE_METRICS = ('gpu', 'vram', 'vram-used')
 PERIODS = {'minute': (60, 1440), 'hour': (3600, 24)}
 ALGORITHM_RETENTION = 24 * 3600
 ALGORITHM_PAGE_SIZE = 60
@@ -69,6 +70,7 @@ class PerformanceMonitor:
                 vram = [(device['used_bytes'], device['total_bytes']) for device in devices
                         if device['used_bytes'] is not None and device['total_bytes']]
                 sample = dict(at=slot, cpu=cpu, memory=memory.percent if memory else None,
+                              ram_used=memory.total - memory.available if memory else None,
                               gpu=max((device['usage'] for device in devices if device['usage'] is not None), default=None),
                               vram=memory_percent(sum(used for used, _ in vram), sum(total for _, total in vram)),
                               algorithm=algorithm)
@@ -76,13 +78,14 @@ class PerformanceMonitor:
                     key = device['id']
                     sample[f'gpu:{key}'] = device['usage']
                     sample[f'vram:{key}'] = memory_percent(device['used_bytes'], device['total_bytes'])
+                    sample[f'vram-used:{key}'] = device['used_bytes']
                 with self.guard:
                     self.samples.append(sample)
                     self.gpu_label = label
                     self.hardware = {
                         'cpu_model': gpu.model, 'gpus': devices,
                         'memory_used_bytes': memory.total - memory.available if memory else None,
-                        'memory_total_bytes': memory.total if memory else None,
+                        'memory_total_bytes': memory.total if memory else self.hardware['memory_total_bytes'],
                     }
                 pending.append(sample)
                 if len(pending) >= 5:
@@ -128,7 +131,8 @@ class PerformanceMonitor:
                 for width, _ in PERIODS.values()
                 for point in samples
                 for metric in point
-                if (metric in METRICS or metric.startswith(('gpu:', 'vram:'))) and point[metric] is not None
+                if (metric in (*METRICS, 'ram_used') or metric.partition(':')[0] in DEVICE_METRICS)
+                and point[metric] is not None
             ]
             db.executemany('''INSERT INTO utilization VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(span, at, metric) DO UPDATE SET
@@ -176,7 +180,7 @@ class PerformanceMonitor:
         with self.guard:
             hardware = self.hardware
             device_ids = [device['id'] for device in hardware['gpus']]
-            metrics = METRICS + tuple(f'{kind}:{key}' for key in device_ids for kind in ('gpu', 'vram'))
+            metrics = (*METRICS, 'ram_used', *(f'{kind}:{key}' for key in device_ids for kind in DEVICE_METRICS))
             samples = [{key: point.get(key) for key in ('at', *metrics)} for point in self.samples]
             label = self.gpu_label
         latest = next((point for point in reversed(samples) if 0 <= now - point['at'] <= 4), None)

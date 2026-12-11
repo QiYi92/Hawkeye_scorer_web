@@ -53,8 +53,11 @@
     }
     const definitions = devices.length ? devices.flatMap((device) => [
       {key: 'gpu:' + device.id, label: 'GPU 使用率', kind: 'gpu', id: device.id},
-      {key: 'vram:' + device.id, label: '显存占用', kind: 'vram', id: device.id},
-    ]) : [{key: 'gpu', label: 'GPU 使用率', kind: 'gpu', id: 'unavailable'}];
+      {key: 'vram-used:' + device.id, label: device.shared ? 'GPU 共享内存占用' : '显存占用', kind: 'vram', id: device.id},
+    ]) : [
+      {key: 'gpu', label: 'GPU 使用率', kind: 'gpu', id: 'unavailable'},
+      {key: 'vram-used:unavailable', label: '显存占用', kind: 'vram', id: 'unavailable'},
+    ];
     for (const [index, definition] of definitions.entries()) {
       const element = get('performance-device-card').content.firstElementChild.cloneNode(true);
       element.dataset.metric = definition.key;
@@ -74,14 +77,20 @@
   function describe(card, data) {
     const {metric, kind, device: key} = card.element.dataset;
     const hardware = data.hardware;
-    if (metric === 'cpu') return hardware?.cpu_model || '等待采样';
-    if (metric === 'memory') return capacity(hardware?.memory_used_bytes, hardware?.memory_total_bytes) || '等待采样';
+    if (!hardware && data.latest) return '服务端未返回硬件配置，请重启新版 Web 服务';
+    if (metric === 'cpu') return hardware?.cpu_model || (data.latest ? 'CPU 型号不可用' : '等待采样');
+    if (metric === 'memory' || kind === 'ram') return capacity(hardware?.memory_used_bytes, hardware?.memory_total_bytes)
+      || (data.latest ? '内存容量不可用' : '等待采样');
     const device = hardware?.gpus.find((item) => item.id === key);
     if (!device) return data.gpu_label;
     if (kind === 'gpu') return device.name + (device.usage == null ? ' · 占用率不可用' : '');
-    if (device.shared) return device.name + ' · 与系统共享内存';
+    if (device.shared) return device.name + (device.used_bytes == null
+      ? ' · 共享内存用量不可用' : ' · 驱动报告的共享内存用量');
     return device.name + ' · ' + (capacity(device.used_bytes, device.total_bytes) || '显存数据不可用');
   }
+
+  const usesBytes = (card) => ['ram', 'vram'].includes(card.element.dataset.kind);
+  const chartInset = (card) => usesBytes(card) ? 61 : 42;
 
   function graph(card) {
     const {canvas, points} = card;
@@ -95,30 +104,35 @@
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     const style = getComputedStyle(card.element);
     const token = (name) => style.getPropertyValue(name).trim();
-    const left = 42, right = width - 4, top = 12, bottom = height - 26;
-    const size = points.length || (card.span === 'hour' ? 24 : 60);
-    const x = (index) => left + index / Math.max(1, size - 1) * (right - left);
-    const y = (value) => bottom - value / 100 * (bottom - top);
+    const left = chartInset(card), right = width - 4, top = 12, bottom = height - 26;
+    const pointCount = points.length || (card.span === 'hour' ? 24 : 60);
+    const x = (index) => left + index / Math.max(1, pointCount - 1) * (right - left);
+    const absolute = usesBytes(card);
     const read = (point) => point?.[card.element.dataset.metric];
     const valueOf = (point) => typeof point === 'number' ? point : point?.mean;
+    const max = absolute ? Math.max(card.capacity || 0, 2 ** 30,
+      ...points.map((point) => valueOf(read(point)) || 0)) : 100;
+    const format = absolute ? size : percent;
+    const y = (value) => bottom - value / max * (bottom - top);
     ctx.font = '11px ' + token('--font-ui');
     ctx.fillStyle = token('--color-muted');
     ctx.strokeStyle = token('--color-divider');
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
-    for (const value of [100, 75, 50, 25, 0]) {
+    for (const fraction of [1, .75, .5, .25, 0]) {
+      const value = fraction * max;
       const line = y(value);
       ctx.beginPath();
       ctx.moveTo(left, line);
       ctx.lineTo(right, line);
       ctx.stroke();
-      ctx.fillText(value + '%', left - 7, line);
+      ctx.fillText(absolute ? size(value) : value + '%', left - 7, line);
     }
     const unit = units[card.span];
     ctx.textBaseline = 'alphabetic';
     for (const fraction of [0, 1 / 3, 2 / 3, 1]) {
-      const index = Math.round(fraction * (size - 1));
-      const label = fraction === 1 ? '现在' : (size - 1 - index) + unit + '前';
+      const index = Math.round(fraction * (pointCount - 1));
+      const label = fraction === 1 ? '现在' : (pointCount - 1 - index) + unit + '前';
       ctx.textAlign = fraction === 0 ? 'left' : fraction === 1 ? 'right' : 'center';
       ctx.fillText(label, x(index), height - 5);
     }
@@ -149,8 +163,8 @@
     card.tooltip.hidden = !point;
     if (point) {
       const metric = read(point);
-      const text = clock.format(point.at * 1000) + ' · ' + percent(valueOf(metric))
-        + (metric?.peak == null ? '' : ' · 峰值 ' + percent(metric.peak));
+      const text = clock.format(point.at * 1000) + ' · ' + format(valueOf(metric))
+        + (metric?.peak == null ? '' : ' · 峰值 ' + format(metric.peak));
       card.tooltip.textContent = text;
       card.tooltip.style.left = Math.max(0, Math.min(width - card.tooltip.offsetWidth, x(card.selected) - 40)) + 'px';
       if (document.activeElement === canvas && card.reader.textContent !== text) card.reader.textContent = text;
@@ -184,7 +198,9 @@
       for (const card of cards.filter((item) => item.span === span)) {
         const metric = card.element.dataset.metric;
         card.points = data.points;
-        card.element.querySelector('.metric-value').textContent = percent(data.latest?.[metric]);
+        const device = data.hardware?.gpus.find((item) => item.id === card.element.dataset.device);
+        card.capacity = metric === 'ram_used' ? data.hardware?.memory_total_bytes : device?.total_bytes;
+        card.element.querySelector('.metric-value').textContent = (usesBytes(card) ? size : percent)(data.latest?.[metric]);
         card.element.querySelector('.metric-source').textContent = describe(card, data);
         graph(card);
       }
@@ -295,7 +311,8 @@
     });
     card.canvas.addEventListener('pointermove', (event) => {
       if (!card.points.length) return;
-      const fraction = (event.offsetX - 42) / Math.max(1, card.canvas.clientWidth - 46);
+      const left = chartInset(card);
+      const fraction = (event.offsetX - left) / Math.max(1, card.canvas.clientWidth - left - 4);
       card.selected = Math.max(0, Math.min(card.points.length - 1, Math.round(fraction * (card.points.length - 1))));
       graph(card);
     });

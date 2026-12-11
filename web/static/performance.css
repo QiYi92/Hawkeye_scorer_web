@@ -34,7 +34,8 @@
   --metric-color: #aa6b09;
 }
 
-.metric-card[data-metric="memory"] {
+.metric-card[data-metric="memory"],
+.metric-card[data-kind="ram"] {
   --metric-color: #2865ce;
 }
 

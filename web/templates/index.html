@@ -7,14 +7,14 @@
   <link rel="stylesheet" href="/static/tokens.css?v=preview-16x9">
   <link rel="stylesheet" href="/static/vendor/plyr-3.8.5/plyr.css">
   <link rel="stylesheet" href="/static/dashboard.css?v=1.0.4">
-  <link rel="stylesheet" href="/static/performance.css?v=1.0.4">
+  <link rel="stylesheet" href="/static/performance.css?v=1.0.5">
   <link rel="stylesheet" href="/static/auth.css?v=1.0.4">
   <script src="/static/auth.js?v=1.0.4" defer></script>
   <script src="/static/dashboard.js?v=processing-progress" defer></script>
   <script src="/static/preview.js?v=algorithm-records" defer></script>
   <script src="/static/vendor/plyr-3.8.5/plyr.min.js" defer></script>
   <script src="/static/history.js?v=1.0.4" defer></script>
-  <script src="/static/performance.js?v=1.0.4" defer></script>
+  <script src="/static/performance.js?v=1.0.5" defer></script>
 </head>
 <body>
   <header class="top"><div class="top-inner">
@@ -247,6 +247,18 @@
               </div>
               <div class="metric-plot">
                 <canvas tabindex="0" aria-label="内存使用率趋势图，用左右方向键查看采样点"></canvas>
+                <div class="metric-tooltip" hidden></div>
+                <output class="metric-reader" aria-live="polite"></output>
+              </div>
+              <p class="metric-source muted"></p>
+            </section>
+            <section class="panel metric-card" data-metric="ram_used" data-kind="ram" aria-labelledby="metric-title-ram">
+              <div class="metric-heading">
+                <div><h2 id="metric-title-ram">内存占用</h2><strong class="metric-value">—</strong></div>
+                <div class="metric-switch" role="group" aria-label="内存占用时间跨度"><button type="button" data-span="second" aria-pressed="true">秒</button><button type="button" data-span="minute" aria-pressed="false">分钟</button><button type="button" data-span="hour" aria-pressed="false">小时</button></div>
+              </div>
+              <div class="metric-plot">
+                <canvas tabindex="0" aria-label="内存占用趋势图，用左右方向键查看采样点"></canvas>
                 <div class="metric-tooltip" hidden></div>
                 <output class="metric-reader" aria-live="polite"></output>
               </div>
