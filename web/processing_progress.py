@@ -1,10 +1,57 @@
 """Latest Demo16 processing phase for one scoring run."""
+from contextlib import contextmanager
 import json
+import os
 from threading import Lock
+from uuid import UUID
+
+import psutil
 
 
 def progress_path(data, run_id):
     return data / '.terminal' / f'{run_id}.progress.json'
+
+
+def active_algorithm_path(data):
+    return data / '.terminal' / 'active-algorithm.json'
+
+
+@contextmanager
+def active_algorithm(data, run_id):
+    path = active_algorithm_path(data)
+    temporary = path.with_suffix('.tmp')
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary.write_text(json.dumps({
+            'run_id': run_id, 'pid': os.getpid(), 'created': psutil.Process().create_time(),
+        }), encoding='utf-8')
+        temporary.replace(path)
+    except (OSError, psutil.Error):
+        pass
+    try:
+        yield
+    finally:
+        for file in (path, temporary):
+            try:
+                file.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def current_algorithm(data):
+    marker = read_processing_progress(active_algorithm_path(data))
+    if not marker:
+        return None
+    try:
+        process = psutil.Process(marker['pid'])
+        if process.create_time() != marker['created'] or process.status() == psutil.STATUS_ZOMBIE:
+            return None
+        run_id = str(UUID(marker['run_id']))
+    except (KeyError, ValueError, TypeError, AttributeError, OSError, psutil.Error):
+        return None
+    progress = read_processing_progress(progress_path(data, run_id))
+    stage = progress.get('stage') if isinstance(progress, dict) and progress.get('run_id') == run_id else None
+    return {'run_id': run_id, 'stage': stage if isinstance(stage, str) else 'initializing'}
 
 
 class ProcessingProgress:

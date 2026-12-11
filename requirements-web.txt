@@ -2,3 +2,4 @@ fastapi>=0.116.1,<1
 uvicorn>=0.35,<1
 pyodbc>=5.3,<6
 argon2-cffi>=23.1,<27
+psutil>=7.0,<8

@@ -176,12 +176,14 @@
 
   function showPage() {
     const page = location.hash === '#scoring' ? 'scoring'
-      : /^#history(?:\/|$)/.test(location.hash) ? 'history' : 'preview';
+      : /^#history(?:\/|$)/.test(location.hash) ? 'history'
+      : /^#performance(?:\/(?:history|algorithm))?$/.test(location.hash) ? 'performance' : 'preview';
     get('preview').hidden = page !== 'preview';
     get('scoring').hidden = page !== 'scoring';
     get('history-page').hidden = page !== 'history';
+    get('performance-page').hidden = page !== 'performance';
     get('connection').hidden = page === 'preview';
-    for (const key of ['preview', 'scoring', 'history']) {
+    for (const key of ['preview', 'scoring', 'history', 'performance']) {
       get('nav-' + key).setAttribute('aria-current', page === key ? 'page' : 'false');
     }
     if (page !== 'scoring') get('clip').pause();

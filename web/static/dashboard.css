@@ -807,6 +807,36 @@ tr[data-selected="true"] .score-link {
   }
   .sidebar-nav {
     display: flex;
+    flex: 1;
+  }
+
+  .sidebar-nav a {
+    flex: 1;
+  }
+}
+
+@media (max-width: 520px) {
+  .sidebar-nav a {
+    flex-direction: column;
+    justify-content: center;
+    gap: var(--space-1);
+    padding-inline: 2px;
+    font-size: .6875rem;
+    line-height: 1.2;
+  }
+
+  .sidebar-nav .sidebar-icon {
+    margin-inline: 0;
+  }
+
+  .sidebar-nav .sidebar-label {
+    max-width: 100%;
+    padding-inline-end: 0;
+    text-overflow: ellipsis;
+  }
+
+  [data-sidebar-collapsed] .sidebar-nav .sidebar-label {
+    max-width: 0;
   }
 }
 

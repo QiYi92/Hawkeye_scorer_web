@@ -1,3 +1,6 @@
+from contextlib import asynccontextmanager
+from sqlite3 import Error as SQLiteError
+from typing import Literal
 from pathlib import Path
 from shutil import rmtree
 from uuid import UUID, uuid4
@@ -9,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .auth import Auth
 from .config import Settings
+from .performance import PERIODS, PerformanceMonitor
 from .preview import preview_routes
 from .processing_progress import progress_path, read_processing_progress
 from .run_log import read_entries, snapshot_path
@@ -28,7 +32,17 @@ def create_app(settings=None, store=None):
     settings = settings or Settings.from_env()
     store = store or scoring_store(settings.connection)
     sources = Sources(settings)
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    monitor = PerformanceMonitor(settings.data / '.performance.sqlite3')
+
+    @asynccontextmanager
+    async def lifespan(_):
+        monitor.start()
+        try:
+            yield
+        finally:
+            monitor.stop()
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
     accounts = Auth(settings.connection)
 
@@ -81,6 +95,33 @@ def create_app(settings=None, store=None):
         if user.must_change:
             return RedirectResponse('/login', status_code=303)
         return FileResponse(TEMPLATES / 'index.html', media_type='text/html')
+
+    @app.get('/api/performance/live', dependencies=auth)
+    def performance_live(span: Literal['second', 'minute', 'hour'] = 'second'):
+        try:
+            return monitor.live(span)
+        except (OSError, SQLiteError):
+            raise HTTPException(503, '性能历史暂不可用') from None
+
+    @app.get('/api/performance/history', dependencies=auth)
+    def performance_history(span: Literal['minute', 'hour'] = 'minute',
+                            page: int = Query(1, ge=1, le=24)):
+        width, count = PERIODS[span]
+        try:
+            rows = monitor.history(width, count)
+        except (OSError, SQLiteError):
+            raise HTTPException(503, '性能历史暂不可用') from None
+        if not any(any(row[key] is not None for key in ('cpu', 'gpu', 'memory')) for row in rows):
+            return {'rows': [], 'pages': 0}
+        start = (page - 1) * 60
+        return {'rows': rows[::-1][start:start + 60], 'pages': (count + 59) // 60}
+
+    @app.get('/api/performance/algorithm', dependencies=auth)
+    def algorithm_performance(page: int = Query(1, ge=1, le=1440), until: int | None = Query(None, ge=0)):
+        try:
+            return monitor.algorithm_history(page, until)
+        except (OSError, SQLiteError):
+            raise HTTPException(503, '算法性能记录暂不可用') from None
 
     @app.get('/api/status', dependencies=auth)
     def overview():

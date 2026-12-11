@@ -1,0 +1,160 @@
+.performance-record-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.performance-link {
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-control);
+  color: var(--color-action-hover);
+  background: var(--color-surface);
+  text-decoration: none;
+  font-size: var(--text-small);
+  font-weight: var(--weight-semibold);
+}
+
+.performance-link:hover {
+  background: var(--color-selected);
+}
+
+.metric-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.metric-card {
+  min-width: 0;
+  padding: var(--space-4);
+  --metric-color: #168365;
+}
+
+.metric-card[data-metric="gpu"] {
+  --metric-color: #aa6b09;
+}
+
+.metric-card[data-metric="memory"] {
+  --metric-color: #2865ce;
+  grid-column: 1 / -1;
+}
+
+.metric-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  align-items: flex-start;
+}
+
+.metric-heading h2 {
+  font-size: var(--text-body);
+}
+
+.metric-value {
+  display: block;
+  margin-top: var(--space-1);
+  color: var(--color-text);
+  font-size: var(--text-section);
+  font-variant-numeric: tabular-nums;
+}
+
+.metric-switch {
+  display: inline-flex;
+  border: var(--border-width) solid var(--color-divider);
+  background: var(--color-table-header);
+  border-radius: var(--radius-control);
+  padding: 2px;
+  gap: 2px;
+}
+
+.metric-switch button {
+  border: 0;
+  background: transparent;
+  color: var(--color-muted);
+  border-radius: calc(var(--radius-control) - 2px);
+  min-height: 32px;
+  padding: 0 var(--space-2);
+  white-space: nowrap;
+}
+
+.metric-switch button[aria-pressed="true"] {
+  background: var(--color-selected);
+  color: var(--color-action-hover);
+}
+
+.metric-plot {
+  position: relative;
+  margin-top: var(--space-3);
+}
+
+.metric-plot canvas {
+  display: block;
+  width: 100%;
+  height: 154px;
+}
+
+.metric-plot canvas:focus-visible {
+  outline: var(--focus-width) solid var(--color-focus);
+  border-radius: var(--radius-control);
+}
+
+.metric-tooltip {
+  pointer-events: none;
+  position: absolute;
+  top: var(--space-2);
+  z-index: 1;
+  background: var(--color-brand-surface);
+  color: var(--color-brand-text);
+  border-radius: var(--radius-control);
+  padding: var(--space-1) var(--space-2);
+  font-size: var(--text-small);
+  white-space: nowrap;
+}
+
+.metric-reader {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.metric-source {
+  min-height: 1.4em;
+  margin-top: var(--space-1);
+}
+
+.performance-history-head {
+  flex-wrap: wrap;
+}
+
+.performance-peak {
+  margin-left: var(--space-2);
+}
+
+@media (max-width: 700px) {
+  .metric-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 540px) {
+  #performance-history:has(#performance-phase-column:not([hidden])) table {
+    table-layout: fixed;
+    font-size: .75rem;
+  }
+
+  #performance-history:has(#performance-phase-column:not([hidden])) th:first-child {
+    width: 26%;
+  }
+
+  #performance-history:has(#performance-phase-column:not([hidden])) th:last-child {
+    width: 32%;
+  }
+
+  #performance-history:has(#performance-phase-column:not([hidden])) td:is(:first-child, :last-child) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}

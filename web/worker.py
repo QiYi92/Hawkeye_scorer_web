@@ -11,7 +11,7 @@ from time import sleep
 from zipfile import BadZipFile
 
 from .config import PROJECT, Settings
-from .processing_progress import ProcessingProgress, progress_path
+from .processing_progress import ProcessingProgress, active_algorithm, progress_path
 from .run_log import RunTerminal, snapshot_path
 from .sources import SourceUnavailable, Sources
 from .store import DatabaseUnavailable, scoring_store
@@ -110,8 +110,9 @@ def run_engine(settings, run, stop, progress, segments, on_stage):
         options.extend(['--replay-dir', str(scoring_input.replay)])
     LOG.info('Demo16 正在启动%s', 'TS 回放' if scoring_input.replay is not None else 'RTSP 拉流',
              extra={'terminal_message': True})
-    run_demo16.run(run_demo16.parse_args(options), stop_requested=stop.is_set,
-                   on_progress=progress, on_segments=segments, on_stage=on_stage)
+    with active_algorithm(settings.data, run['id']):
+        run_demo16.run(run_demo16.parse_args(options), stop_requested=stop.is_set,
+                       on_progress=progress, on_segments=segments, on_stage=on_stage)
 
 
 def execute(store, settings, run):
