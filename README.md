@@ -54,6 +54,23 @@ Copy-Item deploy/settings.example.ps1 deploy/settings.local.ps1
 
 macOS 使用系统 GPU 计数器。Linux 和 Windows 优先使用驱动提供的 `nvidia-smi`。Linux 也支持 AMD amdgpu 的 `gpu_busy_percent`，Windows 可回退到 GPU Engine 性能计数器。GPU 指标由驱动和服务账号权限决定，无可读值时页面会给出提示。按项目现有配置每台部署机使用一个 Web 服务进程采样。
 
+### 双卡计分和同源回放
+
+Worker 使用 `HAWKEYE_DEVICE=auto` 且能看到至少两张 CUDA 卡时，将显存容量最大的卡分给精细复核，第二张分给姿态检测。运行日志会显示两个设备。可分别设置 `HAWKEYE_DEVICE` 和 `HAWKEYE_REVIEW_DEVICE` 指定 CUDA 设备，或设置 `HAWKEYE_REVIEW_DEVICE=same` 共用姿态设备。CUDA 编号以 Worker 进程可见的设备为准。
+
+设置 `HAWKEYE_PROFILE=1` 后，完成的任务在运行目录生成 `timing.jsonl`。同一份 TS 可以先跑串行导出、无缓存的单卡基线，再跑双卡。以下为 300 秒回放示例，请替换设备号和目录，输出目录须为空。
+
+```text
+python runtime/scripts/run_demo16.py --replay-dir replay --stream-duration 300 --device cuda:0 --review-device same --serial-publish --review-cache-mib 0 --profile --output baseline
+python runtime/scripts/run_demo16.py --replay-dir replay --stream-duration 300 --device cuda:1 --review-device cuda:0 --profile --output optimized
+```
+
+先比较 `events` 中的触地帧、确认帧、落点、分数与成绩状态，再比较两次的 `wall_seconds` 和 `first_result_seconds`。实时任务还可查看收流结束后至算法完成的 `capture_drain`。阶段计时包含重叠与嵌套，分别用于定位排队、解码、模型推理和导出开销。
+
+常规人体解析默认逐帧运行。对同一台服务器上的代表性录像，用 `--review-schp-batch 2 --verify-review-schp-batch` 逐裁剪比较标签。通过后去掉验证参数，单独测量批量推理耗时，并用 `HAWKEYE_REVIEW_SCHP_BATCH=2` 启用。批大小也支持 4，鞋部补救和落点精修继续逐帧执行。批量推理显存不足时，该片段会恢复逐帧解析。
+
+`HAWKEYE_DRAIN_ON_POSE_DEVICE=1` 或 `--drain-on-pose-device` 在姿态分析全部结束后，用姿态卡复核剩余降落事件。需要分别配置两张 CUDA 卡，成绩按原事件顺序发布。先单独与同源双卡基线比较事件签名和收尾时间，再与批量人体解析组合测试。姿态卡复核显存不足时，剩余事件交回主复核卡。
+
 ## 历史记分
 
 「历史记分」列出已结束的运行，可查看成绩、触地回放和归档日志。运行耗时按任务从实际开始到结束计算，以秒显示。每次运行保留最近 500 条调试日志，启用归档前已经结束的运行可能没有日志。删除会永久移除该次运行、降落成绩、原始与回放视频、Excel 和运行日志。Web 数据库账号需有权删除两张计分表中的记录。升级现有数据库时只需追加执行 `sql/003_history.sql`。

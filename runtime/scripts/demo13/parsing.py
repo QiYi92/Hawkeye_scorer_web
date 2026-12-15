@@ -68,7 +68,7 @@ class SCHPParser:
 
     def _labels(self, logits, geometry):
         center, scale, w, h, size = geometry
-        original = self.restore(logits.permute(1, 2, 0).cpu().numpy(), center, scale, w, h, input_size=size)
+        original = self.restore(logits, center, scale, w, h, input_size=size)
         lip = original.argmax(2)
         labels = np.zeros((h, w), np.uint8)
         labels[np.isin(lip, [8, 9, 16, 17])] = 1
@@ -81,7 +81,7 @@ class SCHPParser:
         with t.inference_mode():
             output = self.model(tensor.unsqueeze(0).to(self.device))[0][-1]
             logits = t.nn.functional.interpolate(output, size=geometry[-1], mode="bilinear", align_corners=True)[0]
-        return self._labels(logits, geometry)
+        return self._labels(logits.permute(1, 2, 0).cpu().numpy(), geometry)
 
     def parse_batch(self, crops):
         prepared = [self._prepare(crop) for crop in crops]
@@ -90,6 +90,7 @@ class SCHPParser:
             tensor = t.stack([item[0] for item in prepared]).to(self.device, memory_format=t.channels_last)
             output = self.model(tensor)[0][-1]
             logits = t.nn.functional.interpolate(output, size=prepared[0][1][-1], mode="bilinear", align_corners=True)
+        logits = logits.permute(0, 2, 3, 1).cpu().numpy()
         return [self._labels(value, item[1]) for value, item in zip(logits, prepared, strict=True)]
 
 

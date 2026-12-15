@@ -108,6 +108,13 @@ def run_engine(settings, run, stop, progress, segments, on_stage):
                '--output', str(settings.run_dir(run['id']))]
     if scoring_input.replay is not None:
         options.extend(['--replay-dir', str(scoring_input.replay)])
+    if settings.review_device:
+        options.extend(['--review-device', settings.review_device])
+    if settings.profile:
+        options.append('--profile')
+    options.extend(['--review-schp-batch', settings.review_schp_batch])
+    if settings.drain_on_pose_device:
+        options.append('--drain-on-pose-device')
     LOG.info('Demo16 正在启动%s', 'TS 回放' if scoring_input.replay is not None else 'RTSP 拉流',
              extra={'terminal_message': True})
     with active_algorithm(settings.data, run['id']):

@@ -1,5 +1,6 @@
 """Read a live RTSP source and publish a score workbook and landing clips."""
 import argparse
+from contextlib import nullcontext
 from datetime import datetime
 import json
 import logging
@@ -8,6 +9,7 @@ from queue import Empty
 import shutil
 import signal
 import sys
+from time import perf_counter
 from urllib.parse import urlsplit
 
 from tqdm.contrib.logging import logging_redirect_tqdm
@@ -47,6 +49,15 @@ def parse_args(argv=None):
     parser.add_argument('--stream-duration', type=duration, default=DEFAULT_DURATION,
                         help='从首个有效帧起接收的视频秒数，默认 300，false 为常驻运行')
     parser.add_argument('--device', default='mps')
+    parser.add_argument('--review-device', help='复核设备，例如 cuda:0，same 表示使用姿态设备')
+    parser.add_argument('--serial-publish', action='store_true', help='复核与视频导出串行，用于性能对照')
+    parser.add_argument('--review-cache-mib', type=int, default=256, help='单次复核的解码帧缓存上限 MiB，0 为禁用')
+    parser.add_argument('--review-schp-batch', type=int, choices=(1, 2, 4), default=1,
+                        help='姿态流程内常规人体解析的批大小')
+    parser.add_argument('--verify-review-schp-batch', action='store_true',
+                        help='离线逐裁剪对照批量和单样本标签')
+    parser.add_argument('--drain-on-pose-device', action='store_true',
+                        help='姿态分析结束后，用独立的 CUDA 姿态设备并行复核剩余事件')
     parser.add_argument('--output', type=Path, help='输出目录，须为新目录或空目录')
     parser.add_argument('--pipeline', choices=('pose', 'legacy'), help='默认 pose，legacy 用于原窗口流程对照')
     parser.add_argument('--analysis-fps', type=int, choices=range(6, 31), metavar='6–30',
@@ -62,9 +73,17 @@ def parse_args(argv=None):
                         help='实验性的 SCHP 批大小，默认 1')
     parser.add_argument('--verify-batch', action='store_true', help='逐裁剪比对批量与单样本标签，仅限离线回放')
     args = parser.parse_args(argv)
+    if args.review_cache_mib < 0:
+        parser.error('--review-cache-mib 必须大于或等于 0')
     legacy_options = any(option is not None for option in (args.analysis_mode, args.candidate_filter, args.schp_batch))
     legacy_options |= args.verify_batch
     args.pipeline = args.pipeline or ('legacy' if legacy_options else 'pose')
+    if args.pipeline == 'legacy' and (args.review_schp_batch > 1 or args.verify_review_schp_batch):
+        parser.error('复核 SCHP 批量参数仅用于 pose 流程')
+    if args.verify_review_schp_batch and (args.review_schp_batch == 1 or not args.replay_dir):
+        parser.error('--verify-review-schp-batch 需要离线回放和批大小 2 或 4')
+    if args.drain_on_pose_device and (args.pipeline != 'pose' or args.serial_publish):
+        parser.error('--drain-on-pose-device 需要 pose 流程和异步导出')
     if args.pipeline == 'pose' and legacy_options:
         parser.error('旧分析参数需要 --pipeline legacy')
     if args.pipeline == 'legacy' and args.analysis_fps is not None:
@@ -96,18 +115,37 @@ def run(args, *, stop_requested=lambda: False, on_progress=None, on_segments=Non
     if output.exists() and any(output.iterdir()):
         raise ValueError(f'输出必须为新目录或空目录：{output}')
     output.mkdir(parents=True, exist_ok=True)
+    started_at = perf_counter()
     device = args.device
+    review_device = args.review_device
     if args.pipeline == 'pose' and device in ('auto', 'mps'):
         import torch
 
         if device == 'auto':
             device = ('cuda:0' if torch.cuda.is_available() else
                       'mps' if torch.backends.mps.is_available() else 'cpu')
+            if review_device is None and device == 'cuda:0' and torch.cuda.device_count() > 1:
+                ranked = sorted(range(torch.cuda.device_count()),
+                                key=lambda index: torch.cuda.get_device_properties(index).total_memory,
+                                reverse=True)
+                review_device, device = (f'cuda:{index}' for index in ranked[:2])
         elif not torch.backends.mps.is_available():
             LOG.warning('当前环境无法使用 MPS，姿态识别和计分改用 CPU', extra={'terminal_message': True})
             device = 'cpu'
+    if review_device in (None, 'same'):
+        review_device = device
+    if args.drain_on_pose_device:
+        device, review_device = (f'cuda:{value}' if value.isdecimal() else value
+                                 for value in (device, review_device))
+        if not (device.startswith('cuda:') and review_device.startswith('cuda:') and device != review_device):
+            raise ValueError('并行清队列需要分配两张不同的 CUDA 设备')
+        import torch
+        pose_index, review_index = (torch.device(value).index for value in (device, review_device))
+        if pose_index == review_index or max(pose_index, review_index) >= torch.cuda.device_count():
+            raise ValueError('并行清队列需要两张对 Worker 可见的 CUDA 设备')
     mode = 'pose' if args.pipeline == 'pose' else args.analysis_mode
-    profile = RunProfile(output, mode, device, args.schp_batch) if args.profile else None
+    schp_batch = args.review_schp_batch if args.pipeline == 'pose' else args.schp_batch
+    profile = RunProfile(output, mode, device, schp_batch) if args.profile else None
     results = Results(output, profile)
     for program in (('ffprobe',) if args.replay_dir else ('ffmpeg', 'ffprobe')):
         if shutil.which(program) is None:
@@ -115,12 +153,26 @@ def run(args, *, stop_requested=lambda: False, on_progress=None, on_segments=Non
     config = ContactConfig(**json.loads((ROOT/'configs/demo15_contact.json').read_text(encoding='utf-8')))
     delete_sources = not (args.replay_dir or args.keep_source)
     reviewer = None
+    drain_reviewer = None
     if args.pipeline == 'pose':
-        pose = load_pose_analyzer(ROOT, device, args.analysis_fps, 'demo16')
-        reviewer = ReviewProcess(ROOT, device, config, profile, on_stage=on_stage)
+        if profile is not None:
+            profile.start()
+        LOG.info('姿态设备 %s，复核设备 %s，复核 SCHP 批大小 %d', device, review_device, schp_batch,
+                 extra={'terminal_message': True})
+        with profile.stage('pose_init') if profile is not None else nullcontext():
+            pose = load_pose_analyzer(ROOT, device, args.analysis_fps, 'demo16')
+        reviewer = ReviewProcess(ROOT, review_device, config, profile, on_stage=on_stage,
+                                 cache_bytes=args.review_cache_mib * 1024**2, schp_batch=schp_batch,
+                                 verify_batch=args.verify_review_schp_batch)
+        if args.drain_on_pose_device:
+            drain_reviewer = ReviewProcess(ROOT, device, config, profile, on_stage=on_stage,
+                                           cache_bytes=args.review_cache_mib * 1024**2, schp_batch=schp_batch,
+                                           verify_batch=args.verify_review_schp_batch, cancelled=reviewer.cancelled)
         analyzer = PosePipeline(pose, args.analysis_fps, reviewer, results.publish,
                                 delete_sources=delete_sources, profile=profile, cancelled=reviewer.cancelled,
-                                on_stage=on_stage)
+                                on_stage=on_stage, serial_publish=args.serial_publish, drain_review=drain_reviewer,
+                                release_pose=torch.cuda.empty_cache if drain_reviewer is not None else None)
+        del pose
     else:
         analyzer = StreamAnalyzer(ROOT, args.device, config, results.publish,
                                   optimized=args.analysis_mode == 'optimized', profile=profile,
@@ -136,9 +188,14 @@ def run(args, *, stop_requested=lambda: False, on_progress=None, on_segments=Non
         if reviewer is not None:
             analyzer.abort()
             reviewer.close()
+            if drain_reviewer is not None:
+                drain_reviewer.close()
     if profile is not None:
         profile.emit(dict(type='summary', media_seconds=clock.end, events=profile.events,
-                          candidate_filter=args.candidate_filter), getattr(analyzer, 'cache', None))
+                          candidate_filter=args.candidate_filter, review_device=review_device,
+                          serial_publish=args.serial_publish, review_cache_mib=args.review_cache_mib,
+                          drain_on_pose_device=args.drain_on_pose_device,
+                          wall_seconds=perf_counter()-started_at), getattr(analyzer, 'cache', None))
     LOG.info('完成：已接收 %.2f 秒，记录 %d 位运动员，成绩表 %s',
              clock.end, results.sheet.max_row - 1, output/'成绩.xlsx',
              extra={'terminal_message': f'分析完成：已接收 {clock.end:.2f} 秒，记录 {results.sheet.max_row - 1} 位运动员'})
@@ -158,7 +215,10 @@ def replay(directory, duration_seconds, analyzer, stop_requested=lambda: False, 
             if path.parent != previous:
                 clock.discontinuity()
             previous = path.parent
-            frames = tuple(clock.frames(path, probe_segment(path), duration_seconds))
+            profile = analyzer.profile
+            with profile.stage('segment_probe') if profile is not None else nullcontext():
+                probe = probe_segment(path)
+            frames = tuple(clock.frames(path, probe, duration_seconds))
             update(clock.end)
             if frames and on_segments is not None:
                 on_segments(received=1)
@@ -198,8 +258,9 @@ def run_capture(args, output, analyzer, results, stop_requested=lambda: False, o
             if on_segments is not None:
                 on_segments(received=1)
 
+        profile = analyzer.profile
         capture = Capture(args.rtsp_url, spool, args.stream_duration, on_received=report_received,
-                          on_segment_received=report_segment_received, notify_disconnect=pose_mode)
+                          on_segment_received=report_segment_received, notify_disconnect=pose_mode, profile=profile)
         capture.start()
         previous = signal.signal(signal.SIGINT, stop_capture)
         results.on_recorded = lambda count: update(recorded=count)
@@ -231,6 +292,8 @@ def run_capture(args, output, analyzer, results, stop_requested=lambda: False, o
                 if on_segments is not None:
                     on_segments(completed=1)
             analyzer.finish()
+            if profile is not None:
+                profile.add_times({'capture_drain': perf_counter() - capture.finished_at})
             if capture.error is not None:
                 raise RuntimeError(f'拉流失败：{capture.error}') from capture.error
         except (Exception, KeyboardInterrupt):

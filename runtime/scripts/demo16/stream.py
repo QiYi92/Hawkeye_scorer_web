@@ -1,5 +1,6 @@
 """Capture independent, closed RTSP segments and attach decoded media timestamps."""
 from dataclasses import dataclass, field
+from contextlib import nullcontext
 import csv
 from fractions import Fraction
 import json
@@ -55,24 +56,25 @@ def capture_command(url, destination):
     ]
 
 
-def read_images(frames):
+def read_images(frames, *, profile=None, stage='review_decode'):
     """Decode requested frames in sequence, opening each source segment once."""
     cap = None
     path = None
     next_index = 0
     try:
         for ref in frames:
-            if ref.path != path or ref.index < next_index:
-                if cap is not None:
-                    cap.release()
-                path = ref.path
-                cap = cv2.VideoCapture(str(path), cv2.CAP_FFMPEG)
-                next_index = 0
-            while next_index <= ref.index:
-                ok, image = cap.read()
-                if not ok:
-                    raise RuntimeError(f'解码失败：{path} 第 {next_index} 帧')
-                next_index += 1
+            with profile.stage(stage) if profile is not None else nullcontext():
+                if ref.path != path or ref.index < next_index:
+                    if cap is not None:
+                        cap.release()
+                    path = ref.path
+                    cap = cv2.VideoCapture(str(path), cv2.CAP_FFMPEG)
+                    next_index = 0
+                while next_index <= ref.index:
+                    ok, image = cap.read()
+                    if not ok:
+                        raise RuntimeError(f'解码失败：{path} 第 {next_index} 帧')
+                    next_index += 1
             if (image.shape[1], image.shape[0]) != ref.size:
                 raise RuntimeError(f'视频尺寸与帧信息不符：{path} 第 {ref.index} 帧')
             yield image
@@ -156,13 +158,16 @@ class MediaClock:
 class Capture:
     """Let FFmpeg keep receiving while Demo15 consumes the disk-backed queue."""
 
-    def __init__(self, url, destination, limit, *, on_received=None, on_segment_received=None, notify_disconnect=False):
+    def __init__(self, url, destination, limit, *, on_received=None, on_segment_received=None,
+                 notify_disconnect=False, profile=None):
         self.url = url
         self.destination = destination
         self.limit = limit
         self.on_received = on_received
         self.on_segment_received = on_segment_received
         self.notify_disconnect = notify_disconnect
+        self.profile = profile
+        self.finished_at = None
         self.queue = Queue()
         self.clock = MediaClock()
         self.process = None
@@ -239,6 +244,7 @@ class Capture:
         except Exception as error:
             self.error = error
         finally:
+            self.finished_at = perf_counter()
             self.queue.put(None)
 
     def _capture_connection(self, destination):
@@ -261,8 +267,9 @@ class Capture:
                     continue
                 segment_ready = perf_counter()
                 try:
-                    frames = tuple(self.clock.frames(path, probe_segment(path), self.limit,
-                                                     segment_ready=segment_ready))
+                    with self.profile.stage('segment_probe') if self.profile is not None else nullcontext():
+                        probe = probe_segment(path)
+                    frames = tuple(self.clock.frames(path, probe, self.limit, segment_ready=segment_ready))
                 except (ValueError, KeyError, subprocess.SubprocessError) as error:
                     LOG.warning('分段无法完整解码，轨迹在此断开：%s（%s）', path, error,
                                 extra={'terminal_message': '视频分段无法完整解码，当前轨迹已断开'})

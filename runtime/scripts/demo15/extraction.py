@@ -179,7 +179,7 @@ def predict_depth(model, frame, device, shape):
 
 def observe_frames(frames, detections, streams, image_size, models, times,
                    selection_reasons, progress=None, *, candidate_frame_done=None, frame_done=None,
-                   inference_for=None, scene_at=None, save_scene=None):
+                   inference_for=None, scene_at=None, save_scene=None, coarse_crop_labels=None):
     """Build Demo15's RGB, depth, and target evidence from a finite frame source."""
     width, height = image_size
     if scene_at is None:
@@ -244,7 +244,8 @@ def observe_frames(frames, detections, streams, image_size, models, times,
             recovery_parser = inference.parser(parser, 'schp_recovery')
         for key, person in people:
             tic=time.perf_counter()
-            labels=parse_athlete(frame,person,coarse_parser) if person is not None else None
+            crop_labels = coarse_crop_labels.pop((i, key), None) if coarse_crop_labels is not None else None
+            labels=parse_athlete(frame,person,coarse_parser,crop_labels=crop_labels) if person is not None else None
             times['parts']+=time.perf_counter()-tic
             tic=time.perf_counter()
             labels,recovery_info=recoveries[key].update(frame,labels,person,recovery_parser,i,camera_info)

@@ -2,6 +2,7 @@
 from collections import Counter
 from concurrent.futures import CancelledError, ProcessPoolExecutor, wait
 from contextlib import ExitStack, closing, contextmanager, nullcontext
+from itertools import batched
 import logging
 from multiprocessing import get_context
 import signal
@@ -11,12 +12,12 @@ import numpy as np
 from demo13.tracking import box_iou
 from demo15.athlete import CandidateAssociator
 from demo15.core import add_depth_features, estimate
-from demo15.evidence import pack_instance, unpack_instance
+from demo15.evidence import athlete_crop, pack_instance, unpack_instance
 from demo15.extraction import DetectionModels, EvidenceModels, observe_frames
 from demo15.postprocess import analyze_modes, full_target
 
 from .analysis import Landing
-from .events import CONTACT_TOLERANCE
+from .events import CONTACT_TOLERANCE, ReviewMemoryError
 from .progress import frame_progress
 from .profile import RunProfile
 from .stream import read_images
@@ -26,39 +27,49 @@ REVIEW_STAGES = ('锁定运动员轨迹', '单人落点分析', '触地与靶盘
 REVIEW_STAGE_KEYS = ('review_tracking', 'review_analysis', 'review_contact')
 
 
-def _init_review_process(root, device, config, cancelled, progress, profile_output):
+def _init_review_process(root, device, config, cancelled, progress, profile_output, cache_bytes,
+                         schp_batch, verify_batch):
     global _worker_reviewer, _worker_cancelled
     signal.signal(signal.SIGINT, signal.SIG_IGN)
-    profile = RunProfile(profile_output, 'pose', device, 1) if profile_output is not None else None
-    _worker_reviewer = ClipReviewer(root, device, config, profile, progress=progress)
+    profile = RunProfile(profile_output, 'pose', device, schp_batch) if profile_output is not None else None
+    _worker_reviewer = ClipReviewer(root, device, config, profile, progress=progress, cache_bytes=cache_bytes,
+                                    schp_batch=schp_batch, verify_batch=verify_batch)
     _worker_cancelled = cancelled
 
 
 def _review_clip(clip):
+    from torch import OutOfMemoryError
+
     profile = _worker_reviewer.profile
     if profile is not None:
         profile.stats.seconds.clear()
-    landing = _worker_reviewer(clip, _worker_cancelled)
-    return landing, dict(profile.stats.seconds) if profile is not None else {}
+        profile.stats.calls.clear()
+    try:
+        landing = _worker_reviewer(clip, _worker_cancelled)
+    except OutOfMemoryError as error:
+        raise ReviewMemoryError(str(error)) from error
+    return (landing, dict(profile.stats.seconds), dict(profile.stats.calls)) if profile is not None else (landing, {}, {})
 
 
 class ReviewProcess:
     """Keep the precision models in their own process and GPU context."""
-    def __init__(self, root, device, config, profile, *, on_stage=None):
+    def __init__(self, root, device, config, profile, *, on_stage=None, cache_bytes=0,
+                 schp_batch=1, verify_batch=False, cancelled=None):
         self.profile = profile
         self.on_stage = on_stage
+        self.device = device
         context = get_context('spawn')
-        self.cancelled = context.Event()
+        self.cancelled = context.Event() if cancelled is None else cancelled
         self.progress = context.Array('i', [-1, 0, 0])
         self.executor = ProcessPoolExecutor(
             max_workers=1, mp_context=context, initializer=_init_review_process,
             initargs=(root, device, config, self.cancelled, self.progress,
-                      profile.path.parent if profile is not None else None))
+                      profile.path.parent if profile is not None else None, cache_bytes, schp_batch, verify_batch))
 
     def __call__(self, clip, cancelled):
         check_cancelled(cancelled)
         self.progress[:] = (-1, 0, 0)
-        LOG.info('开始复核落点与靶盘', extra={'terminal_message': True})
+        LOG.info('开始复核落点与靶盘（%s）', self.device, extra={'terminal_message': True})
         if self.on_stage is not None:
             self.on_stage('review_waiting')
         future = self.executor.submit(_review_clip, clip)
@@ -77,12 +88,11 @@ class ReviewProcess:
                     bar.update(count - bar.n)
                     if self.on_stage is not None:
                         self.on_stage(REVIEW_STAGE_KEYS[stage], count, total)
-            landing, timings = future.result()
+            landing, timings, calls = future.result()
         LOG.info('片段复核完成' if landing is not None else '片段复核结束，保留片段待确认',
                  extra={'terminal_message': True})
         if self.profile is not None:
-            for stage, seconds in timings.items():
-                self.profile.stats.seconds[stage] += seconds
+            self.profile.add_times(timings, calls=calls)
         return landing
 
     def close(self):
@@ -119,12 +129,16 @@ def check_cancelled(cancelled):
 
 
 class ClipReviewer:
-    def __init__(self, root, device, config, profile=None, *, progress=None):
+    def __init__(self, root, device, config, profile=None, *, progress=None, cache_bytes=0,
+                 schp_batch=1, verify_batch=False):
         self.root = root
         self.device = device
         self.config = config
         self.profile = profile
         self.progress = progress
+        self.cache_bytes = cache_bytes
+        self.schp_batch = schp_batch
+        self.verify_batch = verify_batch
         self.detector = None
         self.models = None
 
@@ -146,7 +160,7 @@ class ClipReviewer:
 
         yield advance
 
-    def _detect(self, frames, cancelled):
+    def _detect(self, frames, cancelled, cache):
         check_cancelled(cancelled)
         if self.detector is None:
             self.detector = DetectionModels(self.root, self.device)
@@ -155,13 +169,60 @@ class ClipReviewer:
                 tracker.reset()
         associator = CandidateAssociator(frames[0].fps)
         detections = []
-        with closing(read_images(frames)) as images, self._progress(0, len(frames)) as advance:
+        remaining_bytes = self.cache_bytes
+        with closing(read_images(frames, profile=self.profile)) as images, self._progress(0, len(frames)) as advance:
             for index, (ref, image) in enumerate(zip(frames, images, strict=True)):
                 check_cancelled(cancelled)
-                packed = [pack_instance(item, image) for item in self.detector.detect(image, index)]
-                detections.append(associator.update(packed, index, ref.size))
+                if len(cache) == index and remaining_bytes >= image.nbytes:
+                    cache.append(image)
+                    remaining_bytes -= image.nbytes
+                with self._stage('review_segmentation'):
+                    instances = self.detector.detect(image, index)
+                with self._stage('review_association'):
+                    packed = [pack_instance(item, image) for item in instances]
+                    detections.append(associator.update(packed, index, ref.size))
                 advance()
         return detections
+
+    def _prefetch_parts(self, source, sequence, key, crop_labels, cancelled):
+        parser = self.models.parser
+        for group in batched(enumerate(source), self.schp_batch):
+            check_cancelled(cancelled)
+            indices, crops = [], []
+            for index, (frame, _, _) in group:
+                item = sequence[index]
+                if item is not None:
+                    _, (x1, y1, x2, y2) = athlete_crop(frame, unpack_instance(item, 1))
+                    indices.append(index)
+                    crops.append(frame[y1:y2, x1:x2])
+            if len(crops) > 1:
+                labels = None
+                try:
+                    with self._stage('review_parts_batch'):
+                        labels = parser.parse_batch(crops)
+                except parser.torch.OutOfMemoryError:
+                    if self.verify_batch:
+                        raise
+                    LOG.warning('SCHP 批量复核显存不足，该片段剩余帧恢复单样本解析')
+                if labels is None:
+                    if self.profile is not None:
+                        self.profile.stats.calls['review_schp_batch_fallback'] += 1
+                    yield from (frame for _, frame in group)
+                    yield from source
+                    return
+                if self.profile is not None:
+                    self.profile.stats.calls['review_schp_batches'] += 1
+                    self.profile.stats.calls['review_schp_batch_crops'] += len(crops)
+                if self.verify_batch:
+                    with self._stage('review_parts_batch_verify'):
+                        for index, crop, label in zip(indices, crops, labels, strict=True):
+                            check_cancelled(cancelled)
+                            if not np.array_equal(label, parser.parse(crop)):
+                                raise RuntimeError(f'SCHP 批量标签与单样本不一致（片段第 {index + 1} 帧）')
+                for index, label in zip(indices, labels, strict=True):
+                    crop_labels[index, key] = label
+            for _, frame in group:
+                yield frame
 
     def __call__(self, clip, cancelled):
         frames = clip.frames
@@ -169,8 +230,9 @@ class ClipReviewer:
         timestamps = [frame.time - origin for frame in frames]
         nearest = min(range(len(frames)), key=lambda i: abs(frames[i].time - clip.event.contact))
         confirmed = min(range(len(frames)), key=lambda i: abs(frames[i].time - clip.event.confirmed))
+        cache = []
         with self._stage('clip_tracking'):
-            detections = self._detect(frames, cancelled) if len(clip.anchors) >= 3 else [[] for _ in frames]
+            detections = self._detect(frames, cancelled, cache) if len(clip.anchors) >= 3 else [[] for _ in frames]
             key = match_athlete(clip, detections)
         if key is None:
             LOG.info('触地 %.3f 秒的片段无法唯一匹配运动员，保留视频供复核', clip.event.contact)
@@ -183,21 +245,33 @@ class ClipReviewer:
             check_cancelled(cancelled)
             if self.models is None:
                 self.models = EvidenceModels(self.root, self.device)
-            with closing(read_images(frames)) as images, self._progress(1, len(frames)) as advance:
+            uncached = frames[len(cache):]
+            with closing(read_images(uncached, profile=self.profile)) as images, self._progress(1, len(frames)) as advance:
                 def source():
-                    for image, t, ref in zip(images, timestamps, frames, strict=True):
+                    for index, (t, ref) in enumerate(zip(timestamps, frames, strict=True)):
                         check_cancelled(cancelled)
+                        image = cache[index] if index < len(cache) else next(images)
                         yield image, t, ref.timestamp_source
+                source_frames = source()
+                crop_labels = None
+                if self.schp_batch > 1:
+                    crop_labels = {}
+                    source_frames = self._prefetch_parts(source_frames, sequence, key, crop_labels, cancelled)
                 times = dict(scene=0., ring_preview=0., parts=0., observation_recovery=0., depth=0.)
                 scene, tracks, _, depths, exclusions, grounds, _ = observe_frames(
-                    source(), detections, {key: sequence}, frames[0].size, self.models, times,
-                    ['pose_landing'] * len(frames), frame_done=advance)
-            add_depth_features(scene, np.asarray(depths, np.float32), np.asarray(exclusions), np.asarray(grounds))
+                    source_frames, detections, {key: sequence}, frames[0].size, self.models, times,
+                    ['pose_landing'] * len(frames), frame_done=advance, coarse_crop_labels=crop_labels)
+            if self.profile is not None:
+                self.profile.add_times({f'review_{stage}': seconds for stage, seconds in times.items()})
+            with self._stage('review_depth_features'):
+                add_depth_features(scene, np.asarray(depths, np.float32), np.asarray(exclusions), np.asarray(grounds))
         rows = tracks[key]
 
         def frame_at(index):
             check_cancelled(cancelled)
-            with closing(read_images([frames[index]])) as images:
+            if index < len(cache):
+                return cache[index].copy()
+            with closing(read_images([frames[index]], profile=self.profile)) as images:
                 return next(images)
 
         def mask_at(index):

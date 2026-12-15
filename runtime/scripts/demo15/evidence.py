@@ -119,12 +119,12 @@ def athlete_crop(frame, person):
     return bounds, (x1, y1, x2, y2)
 
 
-def parse_athlete(frame, person, parser, refine=False):
+def parse_athlete(frame, person, parser, refine=False, *, crop_labels=None):
     """Parse actual RGB beyond the coarse person-mask edge, with bounded support."""
     h, w = frame.shape[:2]
     (x, y, bw, bh), (x1, y1, x2, y2) = athlete_crop(frame, person)
     labels = np.zeros((h,w), np.uint8)
-    labels[y1:y2,x1:x2] = parser.parse(frame[y1:y2,x1:x2])
+    labels[y1:y2,x1:x2] = parser.parse(frame[y1:y2,x1:x2]) if crop_labels is None else crop_labels
     # Keep shoe pixels near the athlete, including feet missed by coarse YOLO.
     radius = max(5, round(bh*.045))
     allowed = cv2.dilate(person.mask.astype(np.uint8), np.ones((2*radius+1,2*radius+1),np.uint8)) > 0

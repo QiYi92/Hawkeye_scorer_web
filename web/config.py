@@ -14,6 +14,10 @@ class Settings:
     replay: Path | None
     device: str
     postgres: str = ''
+    review_device: str = ''
+    profile: bool = False
+    review_schp_batch: str = '1'
+    drain_on_pose_device: bool = False
 
     @property
     def connection(self):
@@ -33,6 +37,10 @@ class Settings:
             Path(replay).resolve() if replay else None,
             os.getenv('HAWKEYE_DEVICE', 'auto'),
             os.getenv('HAWKEYE_POSTGRES_URL', ''),
+            os.getenv('HAWKEYE_REVIEW_DEVICE', '').strip(),
+            os.getenv('HAWKEYE_PROFILE', '') == '1',
+            os.getenv('HAWKEYE_REVIEW_SCHP_BATCH', '1'),
+            os.getenv('HAWKEYE_DRAIN_ON_POSE_DEVICE', '') == '1',
         )
 
     def run_dir(self, run_id):
