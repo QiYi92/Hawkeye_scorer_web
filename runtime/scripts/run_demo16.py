@@ -167,9 +167,13 @@ def run(args, *, stop_requested=lambda: False, on_progress=None, on_segments=Non
     config = ContactConfig(**json.loads((ROOT/'configs/demo15_contact.json').read_text(encoding='utf-8')))
     delete_sources = not (args.replay_dir or args.keep_source)
     with ExitStack() as cleanup:
-        if args.pipeline == 'pose':
-            if profile is not None:
-                profile.start()
+        def make_analyzer():
+            if args.pipeline != 'pose':
+                return StreamAnalyzer(ROOT, args.device, config, results.publish,
+                                      optimized=args.analysis_mode == 'optimized', profile=profile,
+                                      batch_size=args.schp_batch, verify_batch=args.verify_batch,
+                                      candidate_filter=args.candidate_filter == 'landing', scratch_dir=output,
+                                      delete_sources=delete_sources)
             LOG.info('姿态设备 %s，复核设备 %s，复核 SCHP 批大小 %d', device, review_device, schp_batch,
                      extra={'terminal_message': True})
             with profile.stage('pose_init') if profile is not None else nullcontext():
@@ -191,17 +195,16 @@ def run(args, *, stop_requested=lambda: False, on_progress=None, on_segments=Non
                                     on_stage=on_stage, serial_publish=args.serial_publish, drain_review=drain_reviewer,
                                     release_pose=torch.cuda.empty_cache if drain_reviewer is not None else None)
             cleanup.callback(analyzer.abort)
-            del pose
-        else:
-            analyzer = StreamAnalyzer(ROOT, args.device, config, results.publish,
-                                      optimized=args.analysis_mode == 'optimized', profile=profile,
-                                      batch_size=args.schp_batch, verify_batch=args.verify_batch,
-                                      candidate_filter=args.candidate_filter == 'landing', scratch_dir=output,
-                                      delete_sources=delete_sources)
+            return analyzer
+
+        if profile is not None and args.pipeline == 'pose':
+            profile.start()
         if args.replay_dir:
+            analyzer = make_analyzer()
             clock = replay(args.replay_dir, args.stream_duration, analyzer, stop_requested, on_progress, on_segments)
         else:
-            clock = run_capture(args, output, analyzer, results, stop_requested, on_progress, on_segments)
+            clock, analyzer = run_capture(args, output, make_analyzer, results, stop_requested,
+                                          on_progress, on_segments, profile=profile)
     if profile is not None:
         profile.emit(dict(type='summary', media_seconds=clock.end, events=profile.events,
                           candidate_filter=args.candidate_filter, review_device=review_device,
@@ -246,7 +249,8 @@ def replay(directory, duration_seconds, analyzer, stop_requested=lambda: False, 
     return clock
 
 
-def run_capture(args, output, analyzer, results, stop_requested=lambda: False, on_progress=None, on_segments=None):
+def run_capture(args, output, make_analyzer, results, stop_requested=lambda: False,
+                on_progress=None, on_segments=None, *, profile=None):
     spool = output/'.rtsp_spool'
     interrupted = False
 
@@ -270,16 +274,21 @@ def run_capture(args, output, analyzer, results, stop_requested=lambda: False, o
             if on_segments is not None:
                 on_segments(received=1)
 
-        profile = analyzer.profile
         capture = Capture(args.rtsp_url, spool, args.stream_duration, on_received=report_received,
                           on_segment_received=report_segment_received, notify_disconnect=pose_mode, profile=profile)
-        capture.start()
+        analyzer = None
+        started = False
         previous = signal.signal(signal.SIGINT, stop_capture)
-        results.on_recorded = lambda count: update(recorded=count)
-        if pose_mode:
-            analyzer.on_queue = lambda count: update(processing=count)
-        stop_logged = False
         try:
+            if stop_requested():
+                capture.stop()
+            capture.start()
+            started = True
+            results.on_recorded = lambda count: update(recorded=count)
+            analyzer = make_analyzer()
+            if pose_mode:
+                analyzer.on_queue = lambda count: update(processing=count)
+            stop_logged = False
             while True:
                 if not interrupted and stop_requested():
                     stop_capture(None, None)
@@ -314,14 +323,15 @@ def run_capture(args, output, analyzer, results, stop_requested=lambda: False, o
             raise
         finally:
             results.on_recorded = None
-            if pose_mode:
+            if analyzer is not None and pose_mode:
                 analyzer.on_queue = None
             capture.stop()
-            capture.wait()
+            if started:
+                capture.wait()
             signal.signal(signal.SIGINT, previous)
     if not args.keep_source:
         shutil.rmtree(spool)
-    return capture.clock
+    return capture.clock, analyzer
 
 
 def main(argv=None):

@@ -83,6 +83,7 @@ class RKNNModel:
             n, channels, height, width = shape if info.format == _NCHW else (shape[0], shape[3], *shape[1:3])
             if channels != 3:
                 raise RKNNError('RKNN 模型须使用三通道图像输入')
+            self._input_format = info.format
             self.input_shape = n, channels, height, width
             self.output_shape = self._query(_QUERY_OUTPUT_ATTR, _TensorAttr()).shape()
         except BaseException:
@@ -102,9 +103,12 @@ class RKNNModel:
     def infer(self, image):
         if not self._ctx.value or image.shape != self.input_shape:
             raise RKNNError('RKNN 上下文已释放或输入尺寸不匹配')
+        # Supply the model's input layout to avoid conversion in older RKNN runtimes.
+        if self._input_format == _NHWC:
+            image = image.transpose(0, 2, 3, 1)
         image = np.ascontiguousarray(image, dtype=np.float32)
         output = np.empty(self.output_shape, dtype=np.float32)
-        input_buffer = _Input(0, image.ctypes.data, image.nbytes, 0, _FLOAT32, _NCHW)
+        input_buffer = _Input(0, image.ctypes.data, image.nbytes, 0, _FLOAT32, self._input_format)
         output_buffer = _Output(1, 1, 0, output.ctypes.data, output.nbytes)
         self._call('inputs_set', self._ctx, 1, c.byref(input_buffer))
         self._call('run', self._ctx, None)

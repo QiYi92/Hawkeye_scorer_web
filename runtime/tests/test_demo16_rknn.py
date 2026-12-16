@@ -1,3 +1,4 @@
+import ctypes
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -12,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 
 import run_demo16
 from src.landing_detection.pose import PoseDetector, PoseDetectorConfig
+from src.landing_detection.rknn import RKNNModel, _Input, _NCHW, _NHWC
 
 
 class StubRuntime:
@@ -33,6 +35,27 @@ class StubRuntime:
 
 
 class RKNNPoseTest(TestCase):
+    def test_infer_passes_the_model_input_layout_to_runtime(self):
+        image = np.arange(24, dtype=np.float32).reshape(1, 3, 2, 4)
+        for layout, expected in ((_NCHW, image), (_NHWC, image.transpose(0, 2, 3, 1))):
+            with self.subTest(layout=layout):
+                model = RKNNModel.__new__(RKNNModel)
+                model._ctx = ctypes.c_uint64(1)
+                model._input_format = layout
+                model.input_shape = image.shape
+                model.output_shape = (1, 56, 1)
+
+                def runtime_call(name, *args):
+                    if name == 'inputs_set':
+                        inputs = ctypes.cast(args[-1], ctypes.POINTER(_Input)).contents
+                        self.assertEqual(inputs.format, layout)
+                        values = (ctypes.c_float * image.size).from_address(inputs.buffer)
+                        np.testing.assert_array_equal(np.ctypeslib.as_array(values), expected.ravel())
+
+                with patch.object(model, '_call', side_effect=runtime_call) as call:
+                    model.infer(image)
+                self.assertEqual(call.call_args_list[0].args[0], 'inputs_set')
+
     @patch('src.landing_detection.rknn_pose.RKNNModel', StubRuntime)
     def test_uses_rgb_and_existing_pose_coordinates(self):
         with TemporaryDirectory() as directory, patch.dict('os.environ', {'YOLO_CONFIG_DIR': directory}):
@@ -55,7 +78,8 @@ class RKNNPoseTest(TestCase):
             with (patch.object(run_demo16, 'load_pose_analyzer') as load_pose,
                   patch.object(run_demo16, 'ReviewProcess') as review,
                   patch.object(run_demo16, 'PosePipeline'),
-                  patch.object(run_demo16, 'run_capture', return_value=SimpleNamespace(end=0)),
+                  patch.object(run_demo16, 'run_capture',
+                               side_effect=lambda args, output, make, *rest, **kwargs: (SimpleNamespace(end=0), make())),
                   patch.object(run_demo16.shutil, 'which', return_value='/usr/bin/ffmpeg')):
                 run_demo16.run(args)
             self.assertEqual(load_pose.call_args.args[1], 'rknn')
