@@ -156,25 +156,27 @@ def execute_run(store, settings, run, terminal):
     processing = ProcessingProgress(progress_path(settings.data, run_id), run_id)
     stop, done = Event(), Event()
     lock = Lock()
-    progress = (0.0, 0)
-    received_segments = completed_segments = 0
-    reported = (*progress, 0, 0)
+    media_seconds = 0.0
+    received_segments = started_segments = completed_segments = 0
+    reported = (media_seconds, 0, 0, 0)
 
-    def received(seconds, queued):
-        nonlocal progress
+    def received(seconds, _queued):
+        nonlocal media_seconds
         with lock:
-            progress = (seconds, queued)
+            media_seconds = seconds
 
-    def segments(*, received=0, completed=0):
-        nonlocal received_segments, completed_segments
+    def segments(*, received=0, started=0, completed=0):
+        nonlocal received_segments, started_segments, completed_segments
         with lock:
             received_segments += received
+            started_segments += started
             completed_segments += completed
 
     def send_progress():
         nonlocal reported
         with lock:
-            snapshot = (*progress, received_segments - completed_segments, completed_segments)
+            snapshot = (media_seconds, received_segments - started_segments,
+                        received_segments - completed_segments, completed_segments)
         if snapshot != reported:
             seconds, _, pending, completed = snapshot
             terminal.add(f'已接收 {seconds:.2f} 秒，总片段 {pending + completed} 段，'

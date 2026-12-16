@@ -12,6 +12,7 @@ import sys
 from time import perf_counter
 from urllib.parse import urlsplit
 
+import psutil
 from tqdm.contrib.logging import logging_redirect_tqdm
 
 from demo15.core import ContactConfig
@@ -58,7 +59,7 @@ def parse_args(argv=None):
     parser.add_argument('--verify-review-schp-batch', action='store_true',
                         help='离线逐裁剪对照批量和单样本标签')
     parser.add_argument('--drain-on-pose-device', action='store_true',
-                        help='姿态分析结束后，用独立的 CUDA 姿态设备并行复核剩余事件')
+                        help='双 CUDA 设备下，姿态卡有资源余量时并行复核积压事件')
     parser.add_argument('--output', type=Path, help='输出目录，须为新目录或空目录')
     parser.add_argument('--pipeline', choices=('pose', 'legacy'), help='默认 pose，legacy 用于原窗口流程对照')
     parser.add_argument('--analysis-fps', type=int, choices=range(6, 31), metavar='6–30',
@@ -176,23 +177,39 @@ def run(args, *, stop_requested=lambda: False, on_progress=None, on_segments=Non
                                       delete_sources=delete_sources)
             LOG.info('姿态设备 %s，复核设备 %s，复核 SCHP 批大小 %d', device, review_device, schp_batch,
                      extra={'terminal_message': True})
-            with profile.stage('pose_init') if profile is not None else nullcontext():
-                pose = load_pose_analyzer(ROOT, device, args.analysis_fps, 'demo16', **rknn_options)
-            if device == 'rknn':
-                cleanup.callback(pose.detector.close)
             reviewer = ReviewProcess(ROOT, review_device, config, profile, on_stage=on_stage,
                                      cache_bytes=args.review_cache_mib * 1024**2, schp_batch=schp_batch,
                                      verify_batch=args.verify_review_schp_batch)
             cleanup.callback(reviewer.close)
+            available = psutil.virtual_memory().available
+            if available >= 3 * 1024**3 and (review_device == 'cpu' or review_device != device):
+                reviewer.preload()
+            else:
+                LOG.info('可用内存较低或共享加速设备，复核模型按需加载')
+            with profile.stage('pose_init') if profile is not None else nullcontext():
+                pose = load_pose_analyzer(ROOT, device, args.analysis_fps, 'demo16', **rknn_options)
+            if device == 'rknn':
+                cleanup.callback(pose.detector.close)
             drain_reviewer = None
             if args.drain_on_pose_device:
                 drain_reviewer = ReviewProcess(ROOT, device, config, profile, on_stage=on_stage,
                                                cache_bytes=args.review_cache_mib * 1024**2, schp_batch=schp_batch,
                                                verify_batch=args.verify_review_schp_batch, cancelled=reviewer.cancelled)
                 cleanup.callback(drain_reviewer.close)
+
+            def can_assist():
+                # Reserve headroom for pose inference and the two decode caches.
+                try:
+                    return (psutil.virtual_memory().available >= 4 * 1024**3 and
+                            torch.cuda.mem_get_info(device)[0] >= 4 * 1024**3)
+                except RuntimeError:
+                    return False
+
             analyzer = PosePipeline(pose, args.analysis_fps, reviewer, results.publish,
                                     delete_sources=delete_sources, profile=profile, cancelled=reviewer.cancelled,
                                     on_stage=on_stage, serial_publish=args.serial_publish, drain_review=drain_reviewer,
+                                    max_jobs=2 if available < 4 * 1024**3 else 6,
+                                    can_assist=can_assist if drain_reviewer is not None else None,
                                     release_pose=torch.cuda.empty_cache if drain_reviewer is not None else None)
             cleanup.callback(analyzer.abort)
             return analyzer
@@ -236,7 +253,7 @@ def replay(directory, duration_seconds, analyzer, stop_requested=lambda: False, 
             frames = tuple(clock.frames(path, probe, duration_seconds))
             update(clock.end)
             if frames and on_segments is not None:
-                on_segments(received=1)
+                on_segments(received=1, started=1)
             if on_progress is not None:
                 on_progress(clock.end, 0)
             if frames:
@@ -309,6 +326,8 @@ def run_capture(args, output, make_analyzer, results, stop_requested=lambda: Fal
                 if segment is SHOT_END:
                     analyzer.end_shot()
                     continue
+                if on_segments is not None:
+                    on_segments(started=1)
                 analyzer.consume(segment)
                 if on_segments is not None:
                     on_segments(completed=1)

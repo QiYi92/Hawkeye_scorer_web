@@ -6,6 +6,7 @@ from itertools import batched
 import logging
 from multiprocessing import get_context
 import signal
+from time import perf_counter
 
 import numpy as np
 
@@ -37,6 +38,14 @@ def _init_review_process(root, device, config, cancelled, progress, profile_outp
     _worker_cancelled = cancelled
 
 
+def _preload_models():
+    reviewer = _worker_reviewer
+    check_cancelled(_worker_cancelled)
+    reviewer.detector = DetectionModels(reviewer.root, reviewer.device)
+    check_cancelled(_worker_cancelled)
+    reviewer.models = EvidenceModels(reviewer.root, reviewer.device)
+
+
 def _review_clip(clip):
     from torch import OutOfMemoryError
 
@@ -58,6 +67,7 @@ class ReviewProcess:
         self.profile = profile
         self.on_stage = on_stage
         self.device = device
+        self.preload_future = None
         context = get_context('spawn')
         self.cancelled = context.Event() if cancelled is None else cancelled
         self.progress = context.Array('i', [-1, 0, 0])
@@ -65,6 +75,22 @@ class ReviewProcess:
             max_workers=1, mp_context=context, initializer=_init_review_process,
             initargs=(root, device, config, self.cancelled, self.progress,
                       profile.path.parent if profile is not None else None, cache_bytes, schp_batch, verify_batch))
+
+    def preload(self):
+        if self.preload_future is None:
+            self.preload_started = perf_counter()
+            self.preload_future = self.executor.submit(_preload_models)
+            self.preload_future.add_done_callback(self._preloaded)
+
+    def _preloaded(self, future):
+        elapsed = perf_counter() - self.preload_started
+        if self.profile is not None:
+            self.profile.add_times({'review_init': elapsed})
+        if not future.cancelled() and future.exception() is not None and not self.cancelled.is_set():
+            LOG.warning('复核预加载失败，首个片段将按需加载：%s', future.exception())
+        elif not future.cancelled() and not self.cancelled.is_set():
+            LOG.info('复核模型已加载（%s），耗时 %.2f 秒', self.device, elapsed,
+                     extra={'terminal_message': True})
 
     def __call__(self, clip, cancelled):
         check_cancelled(cancelled)
@@ -88,7 +114,12 @@ class ReviewProcess:
                     bar.update(count - bar.n)
                     if self.on_stage is not None:
                         self.on_stage(REVIEW_STAGE_KEYS[stage], count, total)
-            landing, timings, calls = future.result()
+            try:
+                landing, timings, calls = future.result()
+            except ReviewMemoryError:
+                # Retire this process so its CUDA allocations do not starve pose inference.
+                self.close()
+                raise
         LOG.info('片段复核完成' if landing is not None else '片段复核结束，保留片段待确认',
                  extra={'terminal_message': True})
         if self.profile is not None:

@@ -70,7 +70,11 @@ python runtime/scripts/run_demo16.py --replay-dir replay --stream-duration 300 -
 
 常规人体解析默认逐帧运行。对同一台服务器上的代表性录像，用 `--review-schp-batch 2 --verify-review-schp-batch` 逐裁剪比较标签。通过后去掉验证参数，单独测量批量推理耗时，并用 `HAWKEYE_REVIEW_SCHP_BATCH=2` 启用。批大小也支持 4，鞋部补救和落点精修继续逐帧执行。批量推理显存不足时，该片段会恢复逐帧解析。
 
-`HAWKEYE_DRAIN_ON_POSE_DEVICE=1` 或 `--drain-on-pose-device` 在姿态分析全部结束后，用姿态卡复核剩余降落事件。需要分别配置两张 CUDA 卡，成绩按原事件顺序发布。先单独与同源双卡基线比较事件签名和收尾时间，再与批量人体解析组合测试。姿态卡复核显存不足时，剩余事件交回主复核卡。
+从 ver1.0.9 起，pose 流程在片段封存后独立调度复核，仍保留触地后 4.5 秒画面（断流或视频结束时使用已有画面）。复核和导出按事件顺序提交成绩。可用内存达到 3 GiB 且复核使用 CPU 或独立设备时，主复核进程提前加载模型。启动时可用内存低于 4 GiB 时最多保留 2 个未发布事件，否则最多 6 个。达到上限时姿态分析会等待，接收继续写入磁盘，请关注缓存盘剩余空间。
+
+双 CUDA 卡可启用 `HAWKEYE_DRAIN_ON_POSE_DEVICE=1` 或 `--drain-on-pose-device`。姿态识别期间有复核积压且可用内存和姿态卡空闲显存均达到 4 GiB 时，允许姿态卡辅助复核。姿态结束后沿用双卡清队列策略。辅助复核显存不足时，失败事件交回主卡重试并停用辅助复核。RK3588 使用单路 CPU 复核，姿态设备仍由 RKNN 配置决定。
+
+开启 `HAWKEYE_PROFILE=1` 后，查看 `timing.jsonl` 的 `stage_seconds`。其中 `review_init` 包含预加载进程启动时间，`review_backpressure` 统计队列满时的入队等待，`review_queue` 统计入队后等待分配的时间，`review_wall` 统计复核执行，`export_backpressure` 统计复核完成到开始导出的等待。并行阶段耗时有重叠，总耗时以 `wall_seconds` 为准。
 
 ## 历史记分
 

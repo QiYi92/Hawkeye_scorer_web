@@ -10,7 +10,7 @@
   <link rel="stylesheet" href="/static/performance.css?v=1.0.7">
   <link rel="stylesheet" href="/static/auth.css?v=1.0.4">
   <script src="/static/auth.js?v=1.0.4" defer></script>
-  <script src="/static/dashboard.js?v=processing-progress" defer></script>
+  <script src="/static/dashboard.js?v=1.0.9" defer></script>
   <script src="/static/preview.js?v=algorithm-records" defer></script>
   <script src="/static/vendor/plyr-3.8.5/plyr.min.js" defer></script>
   <script src="/static/history.js?v=1.0.4" defer></script>
@@ -131,6 +131,7 @@
           <div><span class="label">完成记分</span><strong id="completed-scoring">—</strong></div>
         </section>
         <section class="processing-status" aria-label="片段处理进度">
+          <div class="processing-labels" id="queue-status" hidden></div>
           <div class="processing-labels" aria-live="polite">
             <span id="processing-stage">【待开始】</span>
             <span id="processing-detail">等待开始计分</span>

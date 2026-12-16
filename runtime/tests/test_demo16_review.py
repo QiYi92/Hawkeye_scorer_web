@@ -114,3 +114,96 @@ class BatchReviewTest(unittest.TestCase):
         frames = list(reviewer._prefetch_parts(source, [item] * 5, 7, available, Event()))
         self.assertEqual([frame[1] for frame in frames], list(range(5)))
         self.assertEqual(available, {})
+
+
+class LiveReviewTest(unittest.TestCase):
+    def make_pipeline(self, review, publish, **options):
+        pipeline = PosePipeline(object(), 15, review, publish, delete_sources=False, **options)
+        self.addCleanup(pipeline.abort)
+        return pipeline
+
+    def submit(self, pipeline, track):
+        frame = VideoFrame(Path('test.ts'), 0, 0., 30., (16, 16), True, 'source_pts')
+        pipeline._submit(LandingEvent(track, 0., 0., 0., None), [frame], {})
+
+    def test_continues_without_polling_while_pose_is_busy(self):
+        release, published = Event(), Event()
+        def review(clip, cancelled):
+            self.assertTrue(release.wait(3))
+            return clip.event.track
+
+        output = []
+        def publish(track):
+            output.append(track)
+            if track == 2:
+                published.set()
+
+        pipeline = self.make_pipeline(review, publish)
+        self.submit(pipeline, 1)
+        self.submit(pipeline, 2)
+        release.set()
+        self.assertTrue(published.wait(5))
+        self.assertEqual(output, [1, 2])
+        pipeline.finish()
+
+    def test_helper_reuses_slot_before_first_result(self):
+        third, release = Event(), Event()
+        output = []
+        def primary(clip, cancelled):
+            self.assertTrue(release.wait(5))
+            return clip.event.track
+
+        def helper(clip, cancelled):
+            if clip.event.track == 3:
+                third.set()
+            return clip.event.track
+
+        pipeline = self.make_pipeline(primary, output.append, drain_review=helper, can_assist=lambda: True)
+        for track in (1, 2, 3):
+            self.submit(pipeline, track)
+        try:
+            self.assertTrue(third.wait(3))
+            self.assertEqual(output, [])
+        finally:
+            release.set()
+        pipeline.finish()
+        self.assertEqual(output, [1, 2, 3])
+
+    def test_bounded_queue_serial_export(self):
+        counts, output = [], []
+        def review(clip, cancelled):
+            self.assertEqual(len(output), clip.event.track - 1)
+            return clip.event.track
+
+        pipeline = self.make_pipeline(review, output.append, serial_publish=True, max_jobs=2)
+        pipeline.on_queue = counts.append
+        for track in range(1, 21):
+            self.submit(pipeline, track)
+        pipeline.finish()
+        self.assertLessEqual(max(counts), 2)
+        self.assertEqual(counts[-1], 0)
+        self.assertEqual(output, list(range(1, 21)))
+
+    def test_failure_wakes_producer(self):
+        def review(clip, cancelled):
+            raise ValueError('review failed')
+
+        pipeline = self.make_pipeline(review, self.fail, max_jobs=1)
+        self.submit(pipeline, 1)
+        with self.assertRaisesRegex(ValueError, 'review failed'):
+            self.submit(pipeline, 2)
+
+    def test_queue_snapshot_preserves_pose_and_review(self):
+        from web.processing_progress import ProcessingProgress, read_processing_progress
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'progress.json'
+            progress = ProcessingProgress(path, 'example')
+            progress.report('pose_approach', 3, 5)
+            progress.report('review_tracking', 10, 15)
+            progress.report('review_queue', 4, 2)
+            snapshot = read_processing_progress(path)
+            self.assertEqual(snapshot['pose_processed'], 3)
+            self.assertEqual(snapshot['stage'], 'review_tracking')
+            self.assertEqual(snapshot['waiting_reviews'], 4)
+            self.assertEqual(snapshot['active_reviews'], 2)

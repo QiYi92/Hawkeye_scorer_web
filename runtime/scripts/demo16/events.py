@@ -1,11 +1,11 @@
 """Create landing clips from a rolling buffer while reviews run in order."""
 from collections import deque
-from concurrent.futures import CancelledError, Future, ThreadPoolExecutor, wait as wait_for_futures
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from contextlib import closing, nullcontext
 from dataclasses import dataclass
 import logging
 from math import floor
-from threading import Event
+from threading import Condition, Event, Thread
 from time import perf_counter
 
 from demo17.landing import LandingEvent
@@ -41,7 +41,7 @@ class ReviewMemoryError(RuntimeError):
 
 class PosePipeline:
     def __init__(self, pose, fps, review, publish, *, delete_sources, profile=None, cancelled=None,
-                 on_stage=None, serial_publish=False, drain_review=None, release_pose=None):
+                 on_stage=None, serial_publish=False, drain_review=None, release_pose=None, can_assist=None, max_jobs=6):
         self.pose = pose
         self.fps = fps
         self.review = review
@@ -70,9 +70,16 @@ class PosePipeline:
         self.serial_publish = serial_publish
         self.publisher = ThreadPoolExecutor(max_workers=1, thread_name_prefix='Demo16 export')
         self.publication = None
+        self.can_assist = can_assist
+        self.max_jobs = max(1, max_jobs)
+        self.condition = Condition()
+        self.failure = None
+        self.closing = False
+        self.scheduler = Thread(target=self._schedule, name='Demo16 dispatch', daemon=True)
+        self.scheduler.start()
 
     def consume(self, segment):
-        self._reap()
+        self._check_failure()
         if self.profile is not None:
             self.profile.start()
             if segment[0].segment_ready is not None:
@@ -83,8 +90,7 @@ class PosePipeline:
             for index, (frame, image) in enumerate(zip(segment, images, strict=True), 1):
                 self._observe(frame, image)
                 self._report_pose(index, total)
-                if self.jobs:
-                    self._reap()
+                self._check_failure()
         self.sources.update(frame.path for frame in segment)
         self.poll()
 
@@ -94,7 +100,7 @@ class PosePipeline:
             self.on_stage(stage, processed, total)
 
     def poll(self):
-        self._reap()
+        self._check_failure()
         self._release_sources()
 
     def _observe(self, frame, image):
@@ -152,14 +158,20 @@ class PosePipeline:
         LOG.info('降落片段已封存 %.3f–%.3f 秒（%d 帧），提交单人复核',
                  clip.frames[0].time, clip.frames[-1].time, len(clip.frames),
                  extra={'terminal_message': True})
-        if self.on_stage is not None:
-            self.on_stage('clip_sealed')
         job = ReviewJob(clip, perf_counter())
-        self.jobs.append(job)
-        self.waiting.append(job)
-        if self.on_queue is not None:
-            self.on_queue(len(self.jobs))
-        self._reap()
+        with self.condition:
+            self.condition.wait_for(lambda: len(self.jobs) < self.max_jobs or self.failure or self.closing)
+            self._check_failure()
+            if self.closing:
+                raise CancelledError()
+            if self.profile is not None:
+                self.profile.add_times({'review_backpressure': perf_counter() - job.queued_at})
+                job.queued_at = perf_counter()
+            self.jobs.append(job)
+            self.waiting.append(job)
+            if self.on_queue is not None:
+                self.on_queue(len(self.jobs))
+            self.condition.notify_all()
 
     def _review(self, review, job):
         if self.cancelled.is_set():
@@ -177,52 +189,84 @@ class PosePipeline:
             with self.profile.stage('publish_wall') if self.profile is not None else nullcontext():
                 self.publish(landing)
 
-    def _reap(self, *, wait=False):
-        while self.jobs:
-            drain_worker = None if self.drain_disabled else self.drain_worker
-            for worker, review in ((self.worker, self.review), (drain_worker, self.drain_review)):
-                if worker is not None and worker not in self.active and self.waiting:
-                    job = self.waiting.popleft()
-                    job.result = worker.submit(self._review, review, job)
-                    self.active[worker] = job
+    def _check_failure(self):
+        if self.failure is not None:
+            raise self.failure
+
+    def _wake(self, future):
+        with self.condition:
+            self.condition.notify_all()
+
+    def _schedule(self):
+        # Only this thread assigns work and commits results in capture order.
+        with self.condition:
+            try:
+                while not self.cancelled.is_set():
+                    self._advance()
+                    if self.closing and not self.jobs:
+                        return
+                    if not (any(job.result.done() for job in self.active.values()) or
+                            (self.publication is not None and self.publication.done())):
+                        self.condition.wait()
+            except BaseException as error:
+                self.failure = error
+                self.condition.notify_all()
+
+    def _advance(self):
+        if self.publication is not None and self.publication.done():
+            self.publication.result()
+            self.publication = None
+            self.jobs.popleft()
+            if self.on_queue is not None:
+                self.on_queue(len(self.jobs))
+            self.condition.notify_all()
+
+        for worker, job in list(self.active.items()):
+            if not job.result.done():
+                continue
+            del self.active[worker]
+            try:
+                job.result.result()
+            except ReviewMemoryError:
+                if worker is self.worker:
+                    raise
+                self.drain_disabled = True
+                LOG.warning('辅助复核显存不足，转回主复核设备', extra={'terminal_message': True})
+                job.result = None
+                self.waiting.appendleft(job)
+
+        if self.jobs and self.publication is None:
             head = self.jobs[0]
-            if self.publication is None and head.result.done():
-                try:
-                    landing, reviewed_at = head.result.result()
-                except ReviewMemoryError:
-                    if self.drain_disabled or self.active.get(drain_worker) is not head:
-                        raise
-                    self.drain_disabled = True
-                    LOG.warning('姿态设备复核显存不足，剩余事件交回主复核设备', extra={'terminal_message': True})
-                    head.result = self.worker.submit(self._review, self.review, head)
-                    continue
+            if head.result is not None and all(head is not job for job in self.active.values()):
+                landing, reviewed_at = head.result.result()
                 if self.profile is not None:
                     self.profile.add_times({'export_backpressure': perf_counter() - reviewed_at})
                 self.publication = self.publisher.submit(self._publish, landing)
-                if not self.serial_publish:
-                    self._release_review_slot(head)
-                continue
-            if self.publication is not None and self.publication.done():
-                self.publication.result()
-                self.publication = None
-                if self.serial_publish:
-                    self._release_review_slot(head)
-                self.jobs.popleft()
-                if self.on_queue is not None:
-                    self.on_queue(len(self.jobs))
-                continue
-            if not wait:
-                break
-            wait_for_futures([self.publication or head.result])
+                self.publication.add_done_callback(self._wake)
 
-    def _release_review_slot(self, job):
-        worker = next(worker for worker, active in self.active.items() if active is job)
-        del self.active[worker]
+        if self.waiting and not (self.serial_publish and self.publication is not None):
+            self._assign(self.worker, self.review)
+            if (self.waiting and not self.drain_disabled and self.drain_review is not None
+                    and self.drain_worker not in self.active):
+                if self.closing or (self.can_assist and self.can_assist()):
+                    if self.drain_worker is None:
+                        self.drain_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='Demo16 assist')
+                    self._assign(self.drain_worker, self.drain_review)
+        if self.on_stage is not None:
+            self.on_stage('review_queue', len(self.waiting), len(self.active))
+
+    def _assign(self, worker, reviewer):
+        if worker not in self.active:
+            job = self.waiting.popleft()
+            self.active[worker] = job
+            job.result = worker.submit(self._review, reviewer, job)
+            job.result.add_done_callback(self._wake)
 
     def _release_sources(self):
         retained = {ref.path for ref in self.frames}
         retained.update(ref.path for _, frames, _ in self.pending for ref in frames)
-        retained.update(ref.path for job in self.jobs for ref in job.clip.frames)
+        with self.condition:
+            retained.update(ref.path for job in self.jobs for ref in job.clip.frames)
         expired = self.sources - retained
         if self.delete_sources:
             for path in expired:
@@ -242,20 +286,27 @@ class PosePipeline:
 
     def finish(self):
         self._finish_shot()
-        if self.drain_review is not None and self.waiting:
-            self.pose = None
-            if self.release_pose is not None:
-                self.release_pose()
-            self.drain_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='Demo16 drain review')
-        self._reap(wait=True)
-        self.worker.shutdown()
-        if self.drain_worker is not None:
-            self.drain_worker.shutdown()
-        self.publisher.shutdown()
+        with self.condition:
+            if self.drain_review is not None and self.waiting:
+                self.pose = None
+                if self.release_pose is not None:
+                    self.release_pose()
+            self.closing = True
+            self.condition.notify_all()
+        self.scheduler.join()
+        self._check_failure()
+        self._shutdown()
         self._release_sources()
 
     def abort(self):
         self.cancelled.set()
+        with self.condition:
+            self.closing = True
+            self.condition.notify_all()
+        self.scheduler.join()
+        self._shutdown()
+
+    def _shutdown(self):
         self.worker.shutdown(cancel_futures=True)
         if self.drain_worker is not None:
             self.drain_worker.shutdown(cancel_futures=True)

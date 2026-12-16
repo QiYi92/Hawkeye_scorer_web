@@ -115,6 +115,14 @@ function renderProcessing(run, snapshot) {
   const status = run?.status;
   const active = activeStates.has(status);
   const phase = run && snapshot?.run_id === run.id ? snapshot : null;
+  const queues = byId('queue-status');
+  queues.hidden = !active || phase?.active_reviews == null;
+  if (!queues.hidden) {
+    const frames = phase.pose_total ? phase.pose_processed + '/' + phase.pose_total + ' 帧' : '等待片段';
+    const queued = run.queued_segments ?? 0;
+    queues.textContent = '接收队列 ' + queued + ' 段待取 · 姿态识别 ' + frames +
+      ' · 片段复核队列 ' + phase.waiting_reviews + ' 条等待，' + phase.active_reviews + ' 条运行中';
+  }
   let labels = processingStages[phase?.stage] || ['待开始', '等待开始计分'];
   if (active && !phase) labels = ['鹰眼识别阶段', '等待运动员降落'];
   if (status === 'failed' || status === 'interrupted' || status === 'stopped') {

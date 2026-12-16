@@ -61,7 +61,7 @@ class ProcessingProgress:
         self.lock = Lock()
         self.pose = ('pose_waiting', 0, 0)
         self.review = None
-        self.waiting_reviews = 0
+        self.waiting_reviews = self.active_reviews = 0
         self.saved = None
 
     def report(self, stage, processed=0, total=0):
@@ -70,16 +70,18 @@ class ProcessingProgress:
                 self.pose = (stage, processed, total)
                 if processed == 0 and self.review and self.review[0] == 'review_complete':
                     self.review = None
-            elif stage == 'clip_sealed':
-                self.waiting_reviews += 1
+            elif stage == 'review_queue':
+                self.waiting_reviews, self.active_reviews = processed, total
+                self._save()
+                return
             else:
-                if stage == 'review_waiting':
-                    self.waiting_reviews = max(0, self.waiting_reviews - 1)
                 self.review = (stage, processed, total)
             if self.saved is None or self._current()[0] != self.saved[0] or processed == 0:
                 self._save()
 
     def _current(self):
+        if self.active_reviews and (not self.review or self.review[0] == 'review_complete'):
+            return 'review_waiting', 0, 0
         if self.review:
             return self.review
         if self.waiting_reviews:
@@ -91,14 +93,16 @@ class ProcessingProgress:
             self._save()
 
     def _save(self):
-        current = self._current()
+        current = (*self._current(), self.waiting_reviews, self.active_reviews, self.pose)
         if current == self.saved:
             return
-        stage, processed, total = current
+        stage, processed, total = current[:3]
         temporary = self.path.with_suffix('.tmp')
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             temporary.write_text(json.dumps({
+                'waiting_reviews': self.waiting_reviews, 'active_reviews': self.active_reviews,
+                'pose_processed': self.pose[1], 'pose_total': self.pose[2],
                 'run_id': self.run_id, 'stage': stage, 'processed': processed, 'total': total,
             }), encoding='utf-8')
             temporary.replace(self.path)
