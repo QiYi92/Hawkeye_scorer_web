@@ -1,6 +1,6 @@
 """Read a live RTSP source and publish a score workbook and landing clips."""
 import argparse
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from datetime import datetime
 import json
 import logging
@@ -48,7 +48,8 @@ def parse_args(argv=None):
     parser.add_argument('--rtsp-url', default=DEFAULT_URL)
     parser.add_argument('--stream-duration', type=duration, default=DEFAULT_DURATION,
                         help='从首个有效帧起接收的视频秒数，默认 300，false 为常驻运行')
-    parser.add_argument('--device', default='mps')
+    parser.add_argument('--device', default='mps', help='姿态推理设备，例如 cpu、cuda:0、mps 或 rknn')
+    parser.add_argument('--rknn-pose-model', type=Path, help='与板卡 RKNN Runtime 兼容的 YOLO11 姿态模型')
     parser.add_argument('--review-device', help='复核设备，例如 cuda:0，same 表示使用姿态设备')
     parser.add_argument('--serial-publish', action='store_true', help='复核与视频导出串行，用于性能对照')
     parser.add_argument('--review-cache-mib', type=int, default=256, help='单次复核的解码帧缓存上限 MiB，0 为禁用')
@@ -78,6 +79,8 @@ def parse_args(argv=None):
     legacy_options = any(option is not None for option in (args.analysis_mode, args.candidate_filter, args.schp_batch))
     legacy_options |= args.verify_batch
     args.pipeline = args.pipeline or ('legacy' if legacy_options else 'pose')
+    if (args.device == 'rknn' or args.rknn_pose_model) and args.pipeline != 'pose':
+        parser.error('RKNN 姿态模型仅用于 pose 流程')
     if args.pipeline == 'legacy' and (args.review_schp_batch > 1 or args.verify_review_schp_batch):
         parser.error('复核 SCHP 批量参数仅用于 pose 流程')
     if args.verify_review_schp_batch and (args.review_schp_batch == 1 or not args.replay_dir):
@@ -123,7 +126,8 @@ def run(args, *, stop_requested=lambda: False, on_progress=None, on_segments=Non
 
         if device == 'auto':
             device = ('cuda:0' if torch.cuda.is_available() else
-                      'mps' if torch.backends.mps.is_available() else 'cpu')
+                      'mps' if torch.backends.mps.is_available() else
+                      'rknn' if args.rknn_pose_model else 'cpu')
             if review_device is None and device == 'cuda:0' and torch.cuda.device_count() > 1:
                 ranked = sorted(range(torch.cuda.device_count()),
                                 key=lambda index: torch.cuda.get_device_properties(index).total_memory,
@@ -132,6 +136,16 @@ def run(args, *, stop_requested=lambda: False, on_progress=None, on_segments=Non
         elif not torch.backends.mps.is_available():
             LOG.warning('当前环境无法使用 MPS，姿态识别和计分改用 CPU', extra={'terminal_message': True})
             device = 'cpu'
+    rknn_options = {}
+    if device == 'rknn':
+        from src.landing_detection.rknn import RKNNError
+
+        if args.rknn_pose_model is None:
+            raise RKNNError('RKNN 姿态推理需要 HAWKEYE_RKNN_POSE_MODEL 或 --rknn-pose-model')
+        if review_device in ('same', 'rknn'):
+            raise RKNNError('精细复核需要 CPU 或 PyTorch 设备，请检查 HAWKEYE_REVIEW_DEVICE')
+        review_device = review_device or 'cpu'
+        rknn_options['rknn_model'] = args.rknn_pose_model
     if review_device in (None, 'same'):
         review_device = device
     if args.drain_on_pose_device:
@@ -152,44 +166,42 @@ def run(args, *, stop_requested=lambda: False, on_progress=None, on_segments=Non
             raise RuntimeError(f'PATH 中缺少 {program}')
     config = ContactConfig(**json.loads((ROOT/'configs/demo15_contact.json').read_text(encoding='utf-8')))
     delete_sources = not (args.replay_dir or args.keep_source)
-    reviewer = None
-    drain_reviewer = None
-    if args.pipeline == 'pose':
-        if profile is not None:
-            profile.start()
-        LOG.info('姿态设备 %s，复核设备 %s，复核 SCHP 批大小 %d', device, review_device, schp_batch,
-                 extra={'terminal_message': True})
-        with profile.stage('pose_init') if profile is not None else nullcontext():
-            pose = load_pose_analyzer(ROOT, device, args.analysis_fps, 'demo16')
-        reviewer = ReviewProcess(ROOT, review_device, config, profile, on_stage=on_stage,
-                                 cache_bytes=args.review_cache_mib * 1024**2, schp_batch=schp_batch,
-                                 verify_batch=args.verify_review_schp_batch)
-        if args.drain_on_pose_device:
-            drain_reviewer = ReviewProcess(ROOT, device, config, profile, on_stage=on_stage,
-                                           cache_bytes=args.review_cache_mib * 1024**2, schp_batch=schp_batch,
-                                           verify_batch=args.verify_review_schp_batch, cancelled=reviewer.cancelled)
-        analyzer = PosePipeline(pose, args.analysis_fps, reviewer, results.publish,
-                                delete_sources=delete_sources, profile=profile, cancelled=reviewer.cancelled,
-                                on_stage=on_stage, serial_publish=args.serial_publish, drain_review=drain_reviewer,
-                                release_pose=torch.cuda.empty_cache if drain_reviewer is not None else None)
-        del pose
-    else:
-        analyzer = StreamAnalyzer(ROOT, args.device, config, results.publish,
-                                  optimized=args.analysis_mode == 'optimized', profile=profile,
-                                  batch_size=args.schp_batch, verify_batch=args.verify_batch,
-                                  candidate_filter=args.candidate_filter == 'landing', scratch_dir=output,
-                                  delete_sources=delete_sources)
-    try:
+    with ExitStack() as cleanup:
+        if args.pipeline == 'pose':
+            if profile is not None:
+                profile.start()
+            LOG.info('姿态设备 %s，复核设备 %s，复核 SCHP 批大小 %d', device, review_device, schp_batch,
+                     extra={'terminal_message': True})
+            with profile.stage('pose_init') if profile is not None else nullcontext():
+                pose = load_pose_analyzer(ROOT, device, args.analysis_fps, 'demo16', **rknn_options)
+            if device == 'rknn':
+                cleanup.callback(pose.detector.close)
+            reviewer = ReviewProcess(ROOT, review_device, config, profile, on_stage=on_stage,
+                                     cache_bytes=args.review_cache_mib * 1024**2, schp_batch=schp_batch,
+                                     verify_batch=args.verify_review_schp_batch)
+            cleanup.callback(reviewer.close)
+            drain_reviewer = None
+            if args.drain_on_pose_device:
+                drain_reviewer = ReviewProcess(ROOT, device, config, profile, on_stage=on_stage,
+                                               cache_bytes=args.review_cache_mib * 1024**2, schp_batch=schp_batch,
+                                               verify_batch=args.verify_review_schp_batch, cancelled=reviewer.cancelled)
+                cleanup.callback(drain_reviewer.close)
+            analyzer = PosePipeline(pose, args.analysis_fps, reviewer, results.publish,
+                                    delete_sources=delete_sources, profile=profile, cancelled=reviewer.cancelled,
+                                    on_stage=on_stage, serial_publish=args.serial_publish, drain_review=drain_reviewer,
+                                    release_pose=torch.cuda.empty_cache if drain_reviewer is not None else None)
+            cleanup.callback(analyzer.abort)
+            del pose
+        else:
+            analyzer = StreamAnalyzer(ROOT, args.device, config, results.publish,
+                                      optimized=args.analysis_mode == 'optimized', profile=profile,
+                                      batch_size=args.schp_batch, verify_batch=args.verify_batch,
+                                      candidate_filter=args.candidate_filter == 'landing', scratch_dir=output,
+                                      delete_sources=delete_sources)
         if args.replay_dir:
             clock = replay(args.replay_dir, args.stream_duration, analyzer, stop_requested, on_progress, on_segments)
         else:
             clock = run_capture(args, output, analyzer, results, stop_requested, on_progress, on_segments)
-    finally:
-        if reviewer is not None:
-            analyzer.abort()
-            reviewer.close()
-            if drain_reviewer is not None:
-                drain_reviewer.close()
     if profile is not None:
         profile.emit(dict(type='summary', media_seconds=clock.end, events=profile.events,
                           candidate_filter=args.candidate_filter, review_device=review_device,

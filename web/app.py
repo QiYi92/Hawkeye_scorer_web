@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .auth import Auth
 from .config import Settings
-from .performance import PERIODS, PerformanceMonitor
+from .performance import METRICS, PERIODS, PerformanceMonitor
 from .preview import preview_routes
 from .processing_progress import progress_path, read_processing_progress
 from .run_log import read_entries, snapshot_path
@@ -112,7 +112,7 @@ def create_app(settings=None, store=None):
             rows = monitor.history(width, count)
         except (OSError, SQLiteError):
             raise HTTPException(503, '性能历史暂不可用') from None
-        if not any(any(row[key] is not None for key in ('cpu', 'gpu', 'memory', 'vram')) for row in rows):
+        if not any(any(row[key] is not None for key in METRICS) for row in rows):
             return {'rows': [], 'pages': 0}
         start = (page - 1) * 60
         return {'rows': rows[::-1][start:start + 60], 'pages': (count + 59) // 60}

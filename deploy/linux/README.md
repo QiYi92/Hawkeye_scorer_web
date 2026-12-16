@@ -26,6 +26,58 @@ sudo -u hawkeye nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.t
 
 AMD 需要 amdgpu 驱动公开 `/sys/class/drm/card*/device/gpu_busy_percent`。如果系统或容器看不到显卡，页面会显示无可读数据。监控读数和 Worker 的推理设备分别由驱动可见性和 Worker 的运行配置决定。
 
+## RK3588 NPU
+
+`ver1.0.7` 可用 RKNN 运行 YOLO11 姿态检测。精细复核的分割、深度和 SCHP 继续使用 PyTorch，RK3588 上默认走 CPU。RKNN 使用系统的 `librknnrt.so`，部署虚拟环境无需安装 RKNN Toolkit Lite2。开启前需要与板卡运行库匹配的编译模型，并用同源回放验收。现有 CPU 部署沿用 `HAWKEYE_DEVICE=cpu`。
+
+### 编译姿态模型
+
+在装有项目推理依赖和 ONNX 的开发环境，从项目的姿态权重导出静态 ONNX。常见 16:9 视频使用 `384 640`，与 PyTorch 在该画幅上的 640 矩形输入尺寸相符。其他画幅按实际输入核对填充后的形状。
+
+```bash
+python runtime/scripts/export_rknn_pose.py onnx runtime/yolo11n-pose.pt /tmp/yolo11n-pose.onnx --size 384 640
+```
+
+把 ONNX 文件交给匹配板卡运行库的 Toolkit2 环境。运行库为 1.6.0 的板卡使用 Rockchip Toolkit2 v1.6.0 的 Linux x86_64 Python 3.10 或 3.11 wheel。以下命令生成未经 INT8 量化的模型。SDK 精度和固定输入填充仍可能造成数值差异。 [Rockchip Toolkit2 v1.6.0 安装包](https://github.com/rockchip-linux/rknn-toolkit2/tree/v1.6.0/rknn-toolkit2/packages)
+
+```bash
+python runtime/scripts/export_rknn_pose.py rknn /tmp/yolo11n-pose.onnx /tmp/yolo11n-pose.rknn --target rk3588
+```
+
+将编译产物安装到 `/var/lib/hawkeye/models/rk3588/yolo11n-pose.rknn`，让 `hawkeye` 可读。在这台以 `render` 为 NPU 设备组的服务器上，用 `sudo systemctl edit hawkeye-worker.service` 为 Worker 添加组权限。
+
+```ini
+[Service]
+SupplementaryGroups=render
+```
+
+在 `/etc/hawkeye/worker.env` 设置以下值，再重启 Worker。若设备节点的所属组不同，请按板卡实际设置。显式请求 RKNN 时，模型、运行库或设备初始化失败会在任务日志中报错。
+
+```ini
+HAWKEYE_DEVICE=rknn
+HAWKEYE_RKNN_POSE_MODEL=/var/lib/hawkeye/models/rk3588/yolo11n-pose.rknn
+HAWKEYE_PROFILE=1
+```
+
+### 开启 NPU 监控
+
+若 Web 账号无法读取 `/sys/kernel/debug/rknpu/load`，从发布目录安装一个独立的采样服务。它每秒把该文件的内容发布到 `/run/hawkeye-npu/load`。系统服务使用 root 所有的脚本，快照目录和文件仅对 root 和 `hawkeye` 组开放。Web 服务继续以普通账号运行。
+
+```bash
+sudo install -d -m 0755 /usr/local/libexec
+sudo install -o root -g root -m 0755 deploy/linux/npu-monitor.sh /usr/local/libexec/hawkeye-npu-monitor
+sudo install -o root -g root -m 0644 deploy/linux/hawkeye-npu-monitor.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now hawkeye-npu-monitor.service
+sudo -u hawkeye cat /run/hawkeye-npu/load
+```
+
+Web 性能页显示各核心和最繁忙核心的使用率。24 小时记录与算法运行记录显示最繁忙核心的占用。停用采样服务或快照超过 5 秒后，页面将显示采样缺口。若无快照，先确认宿主机已挂载 debugfs 且 root 能读取内核计数器。
+
+### 同源验收
+
+用 Worker 的服务账号及相同设备组，在同份 TS 上分别运行 `--device cpu` 和 `--device rknn --rknn-pose-model /var/lib/hawkeye/models/rk3588/yolo11n-pose.rknn`，均启用 `--profile` 并指定不同输出目录。先核对 `timing.jsonl` 的事件签名，再比较 `pose`、`wall_seconds`，以及实时任务的 `capture_drain`。确认日志显示姿态设备为 `rknn`，并观察计分过程中 NPU 核心曲线。若逐事件精度未达到现场要求，将 Worker 切回 CPU，采样服务可以独立运行。
+
 使用 PostgreSQL 管理账号运行应用的账号工具。例如从 `/srv/hawkeye/current` 执行：
 
 ```bash

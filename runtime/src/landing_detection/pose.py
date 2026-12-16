@@ -30,6 +30,11 @@ class PoseDetector:
 
     def __init__(self, config: PoseDetectorConfig) -> None:
         self.config = config
+        if config.device == "rknn":
+            from .rknn_pose import RKNNPose
+
+            self.model = RKNNPose(config.model_name, config.confidence_threshold)
+            return
         try:
             from ultralytics import YOLO
         except ImportError as exc:
@@ -39,6 +44,10 @@ class PoseDetector:
 
         LOGGER.info("Loading YOLO pose model: %s", config.model_name)
         self.model = YOLO(config.model_name)
+
+    def close(self) -> None:
+        if self.config.device == "rknn":
+            self.model.close()
 
     def detect(self, frame: np.ndarray) -> PoseDetection | None:
         """Run pose inference and return the highest-confidence detected person."""

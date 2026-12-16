@@ -24,6 +24,10 @@ WEIGHTS = (
 )
 
 
+class ScoringDeviceUnavailable(RuntimeError):
+    pass
+
+
 @contextmanager
 def worker_lock(directory):
     directory.mkdir(parents=True, exist_ok=True)
@@ -100,6 +104,7 @@ def run_engine(settings, run, stop, progress, segments, on_stage):
     if scripts not in sys.path:
         sys.path.insert(0, scripts)
     import run_demo16
+    from src.landing_detection.rknn import RKNNError
 
     source = scoring_input.rtsp if scoring_input.replay is None else 'rtsp://localhost/replay'
     duration = run['duration_seconds']
@@ -115,11 +120,16 @@ def run_engine(settings, run, stop, progress, segments, on_stage):
     options.extend(['--review-schp-batch', settings.review_schp_batch])
     if settings.drain_on_pose_device:
         options.append('--drain-on-pose-device')
+    if settings.rknn_pose_model is not None:
+        options.extend(['--rknn-pose-model', str(settings.rknn_pose_model)])
     LOG.info('Demo16 正在启动%s', 'TS 回放' if scoring_input.replay is not None else 'RTSP 拉流',
              extra={'terminal_message': True})
     with active_algorithm(settings.data, run['id']):
-        run_demo16.run(run_demo16.parse_args(options), stop_requested=stop.is_set,
-                       on_progress=progress, on_segments=segments, on_stage=on_stage)
+        try:
+            run_demo16.run(run_demo16.parse_args(options), stop_requested=stop.is_set,
+                           on_progress=progress, on_segments=segments, on_stage=on_stage)
+        except RKNNError as error:
+            raise ScoringDeviceUnavailable(str(error)) from error
 
 
 def execute(store, settings, run):
@@ -213,7 +223,7 @@ def execute_run(store, settings, run, terminal):
         # Paths and RTSP credentials may appear in decoder exception details.
         LOG.error('运行 %s 计分退出 (%s)', run_id, type(error).__name__)
         status = 'failed'
-        if isinstance(error, SourceUnavailable) or (type(error) is ValueError and str(error) in (
+        if isinstance(error, (SourceUnavailable, ScoringDeviceUnavailable)) or (type(error) is ValueError and str(error) in (
             '缺少 Demo16 推理权重', 'PATH 中缺少 FFmpeg 或 ffprobe',
         )):
             message = str(error)

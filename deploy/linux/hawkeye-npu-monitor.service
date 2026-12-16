@@ -1,0 +1,23 @@
+[Unit]
+Description=Hawkeye Rockchip NPU load snapshot
+After=sys-kernel-debug.mount
+
+[Service]
+Type=simple
+User=root
+Group=hawkeye
+RuntimeDirectory=hawkeye-npu
+RuntimeDirectoryMode=0750
+UMask=0027
+ExecStart=/bin/sh /usr/local/libexec/hawkeye-npu-monitor
+Restart=on-failure
+RestartSec=2s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

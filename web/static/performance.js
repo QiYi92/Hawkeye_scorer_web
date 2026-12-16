@@ -2,7 +2,7 @@
   const get = (id) => document.getElementById(id);
   const cards = [];
   let deviceSignature;
-  const metricNames = ['cpu', 'gpu', 'memory', 'vram'];
+  const metricNames = ['cpu', 'gpu', 'memory', 'vram', 'npu'];
   const units = {second: '秒', minute: '分钟', hour: '小时'};
   const clock = new Intl.DateTimeFormat('zh-CN', {hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false});
   const recordTime = new Intl.DateTimeFormat('zh-CN', {month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false});
@@ -41,9 +41,8 @@
     return total == null ? '' : size(used) + ' / ' + size(total);
   }
 
-  function syncDeviceCards(devices) {
-    const keys = devices.map(({id}) => id);
-    const signature = JSON.stringify(keys);
+  function syncDeviceCards(devices, npu) {
+    const signature = JSON.stringify([devices.map(({id}) => id), npu?.cores.map(({id}) => id) ?? null]);
     if (signature === deviceSignature) return;
     deviceSignature = signature;
     for (const card of cards.filter((item) => item.element.dataset.device)) {
@@ -51,21 +50,31 @@
       card.element.remove();
       cards.splice(cards.indexOf(card), 1);
     }
-    const definitions = devices.length ? devices.flatMap((device) => [
-      {key: 'gpu:' + device.id, label: 'GPU 使用率', kind: 'gpu', id: device.id},
-      {key: 'vram-used:' + device.id, label: device.shared ? 'GPU 共享内存占用' : '显存占用', kind: 'vram', id: device.id},
-    ]) : [
+    const definitions = devices.flatMap((device, index) => {
+      const suffix = devices.length > 1 ? ' · GPU ' + (index + 1) : '';
+      return [
+        {key: 'gpu:' + device.id, label: 'GPU 使用率' + suffix, kind: 'gpu', id: device.id},
+        {key: 'vram-used:' + device.id, label: (device.shared ? 'GPU 共享内存占用' : '显存占用') + suffix, kind: 'vram', id: device.id},
+      ];
+    });
+    if (!devices.length && !npu) definitions.push(
       {key: 'gpu', label: 'GPU 使用率', kind: 'gpu', id: 'unavailable'},
       {key: 'vram-used:unavailable', label: '显存占用', kind: 'vram', id: 'unavailable'},
-    ];
+    );
+    if (npu) {
+      definitions.push({key: 'npu', label: 'NPU 使用率', kind: 'npu', id: 'rockchip'});
+      for (const core of npu.cores) definitions.push(
+        {key: 'npu:' + core.id, label: 'NPU 使用率 · ' + core.name, kind: 'npu', id: core.id},
+      );
+    }
     for (const [index, definition] of definitions.entries()) {
       const element = get('performance-device-card').content.firstElementChild.cloneNode(true);
       element.dataset.metric = definition.key;
       element.dataset.kind = definition.kind;
       element.dataset.device = definition.id;
       const title = element.querySelector('h2');
-      title.id = 'gpu-metric-title-' + index;
-      title.textContent = definition.label + (devices.length > 1 ? ' · GPU ' + (Math.floor(index / 2) + 1) : '');
+      title.id = 'device-metric-title-' + index;
+      title.textContent = definition.label;
       element.setAttribute('aria-labelledby', title.id);
       element.querySelector('canvas').setAttribute('aria-label', title.textContent + '趋势图，用左右方向键查看采样点');
       element.querySelector('.metric-switch').setAttribute('aria-label', title.textContent + '时间跨度');
@@ -81,6 +90,11 @@
     if (metric === 'cpu') return hardware?.cpu_model || (data.latest ? 'CPU 型号不可用' : '等待采样');
     if (metric === 'memory' || kind === 'ram') return capacity(hardware?.memory_used_bytes, hardware?.memory_total_bytes)
       || (data.latest ? '内存容量不可用' : '等待采样');
+    if (kind === 'npu') {
+      if (hardware?.npu?.usage == null) return 'NPU 数据不可读取，请检查 Rockchip 采样服务';
+      return metric === 'npu' ? hardware.npu.name + ' · 最繁忙核心'
+        : hardware.npu.name + ' · ' + (hardware.npu.cores.find((item) => item.id === key)?.name || '');
+    }
     const device = hardware?.gpus.find((item) => item.id === key);
     if (!device) return data.gpu_label;
     if (kind === 'gpu') return device.name + (device.usage == null ? ' · 占用率不可用' : '');
@@ -194,7 +208,7 @@
         throw error;
       }
       if (ticket !== sequence || signal.aborted || !live()) return true;
-      syncDeviceCards(data.hardware?.gpus || []);
+      syncDeviceCards(data.hardware?.gpus || [], data.hardware?.npu);
       for (const card of cards.filter((item) => item.span === span)) {
         const metric = card.element.dataset.metric;
         card.points = data.points;

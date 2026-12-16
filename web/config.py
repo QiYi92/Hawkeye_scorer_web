@@ -18,6 +18,7 @@ class Settings:
     profile: bool = False
     review_schp_batch: str = '1'
     drain_on_pose_device: bool = False
+    rknn_pose_model: Path | None = None
 
     @property
     def connection(self):
@@ -26,6 +27,7 @@ class Settings:
     @classmethod
     def from_env(cls):
         replay = os.getenv('HAWKEYE_REPLAY_DIR', '')
+        rknn_model = os.getenv('HAWKEYE_RKNN_POSE_MODEL', '').strip()
         name = os.getenv('HAWKEYE_SOURCE_NAME', '降落区机位').strip()
         if not 1 <= len(name) <= 100:
             raise ValueError('请使用 1–100 个字符的机位名称')
@@ -41,6 +43,7 @@ class Settings:
             os.getenv('HAWKEYE_PROFILE', '') == '1',
             os.getenv('HAWKEYE_REVIEW_SCHP_BATCH', '1'),
             os.getenv('HAWKEYE_DRAIN_ON_POSE_DEVICE', '') == '1',
+            Path(rknn_model).resolve() if rknn_model else None,
         )
 
     def run_dir(self, run_id):

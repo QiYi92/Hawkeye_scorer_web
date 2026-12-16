@@ -9,6 +9,8 @@ runtime/.cache/
 runtime/models/*.pt
 runtime/models/*.pth
 runtime/*.pt
+runtime/*.onnx
+runtime/*.rknn
 
 # Local environment, TLS and SSH credentials
 .env

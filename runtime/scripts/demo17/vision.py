@@ -13,7 +13,7 @@ from demo15.extraction import ground_mask
 from .landing import MAX_GAP, LandingTracker, Observation
 
 
-def load_pose_analyzer(root, device, fps, cache_name):
+def load_pose_analyzer(root, device, fps, cache_name, *, rknn_model=None):
     import torch
     from src.landing_detection.pose import PoseDetector, PoseDetectorConfig
 
@@ -23,10 +23,14 @@ def load_pose_analyzer(root, device, fps, cache_name):
         device = ('0' if torch.cuda.is_available() else
                   'mps' if torch.backends.mps.is_available() else 'cpu')
     detector = PoseDetector(PoseDetectorConfig(
-        model_name=str(root/'yolo11n-pose.pt'), confidence_threshold=.20,
+        model_name=str(rknn_model if device == 'rknn' else root/'yolo11n-pose.pt'), confidence_threshold=.20,
         keypoint_confidence_threshold=.35, image_size=640, device=device,
     ))
-    detector.detect_all(np.zeros((720, 1280, 3), np.uint8))
+    try:
+        detector.detect_all(np.zeros((720, 1280, 3), np.uint8))
+    except BaseException:
+        detector.close()
+        raise
     return Analyzer(detector, fps)
 
 

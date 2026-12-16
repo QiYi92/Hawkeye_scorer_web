@@ -9,9 +9,10 @@ import time
 import psutil
 
 from .performance_gpu import GPUReader
+from .performance_npu import NPUReader
 from .processing_progress import current_algorithm
 
-METRICS = ('cpu', 'gpu', 'memory', 'vram')
+METRICS = ('cpu', 'gpu', 'memory', 'vram', 'npu')
 DEVICE_METRICS = ('gpu', 'vram', 'vram-used')
 PERIODS = {'minute': (60, 1440), 'hour': (3600, 24)}
 ALGORITHM_RETENTION = 24 * 3600
@@ -32,7 +33,7 @@ class PerformanceMonitor:
         self.stopping = threading.Event()
         self.thread = None
         self.gpu_label = '等待 GPU 采样'
-        self.hardware = {'cpu_model': '', 'memory_used_bytes': None, 'memory_total_bytes': None, 'gpus': []}
+        self.hardware = {'cpu_model': '', 'memory_used_bytes': None, 'memory_total_bytes': None, 'gpus': [], 'npu': None}
         self.storage_available = True
 
     def start(self):
@@ -47,6 +48,7 @@ class PerformanceMonitor:
 
     def _collect(self):
         gpu = GPUReader()
+        npu = NPUReader()
         pending = deque(maxlen=60)
         psutil.cpu_percent(interval=None)
         try:
@@ -67,11 +69,13 @@ class PerformanceMonitor:
                 except (OSError, psutil.Error):
                     cpu = memory = None
                 devices, label = gpu.read_devices()
+                accelerator = npu.read()
                 vram = [(device['used_bytes'], device['total_bytes']) for device in devices
                         if device['used_bytes'] is not None and device['total_bytes']]
                 sample = dict(at=slot, cpu=cpu, memory=memory.percent if memory else None,
                               ram_used=memory.total - memory.available if memory else None,
                               gpu=max((device['usage'] for device in devices if device['usage'] is not None), default=None),
+                              npu=accelerator['usage'] if accelerator else None,
                               vram=memory_percent(sum(used for used, _ in vram), sum(total for _, total in vram)),
                               algorithm=algorithm)
                 for device in devices:
@@ -79,11 +83,14 @@ class PerformanceMonitor:
                     sample[f'gpu:{key}'] = device['usage']
                     sample[f'vram:{key}'] = memory_percent(device['used_bytes'], device['total_bytes'])
                     sample[f'vram-used:{key}'] = device['used_bytes']
+                if accelerator:
+                    for core in accelerator['cores']:
+                        sample[f"npu:{core['id']}"] = core['usage']
                 with self.guard:
                     self.samples.append(sample)
                     self.gpu_label = label
                     self.hardware = {
-                        'cpu_model': gpu.model, 'gpus': devices,
+                        'cpu_model': gpu.model, 'gpus': devices, 'npu': accelerator,
                         'memory_used_bytes': memory.total - memory.available if memory else None,
                         'memory_total_bytes': memory.total if memory else self.hardware['memory_total_bytes'],
                     }
@@ -116,13 +123,15 @@ class PerformanceMonitor:
                 PRIMARY KEY (span, at, metric))''')
             db.execute('''CREATE TABLE IF NOT EXISTS algorithm_utilization (
                 at INTEGER NOT NULL, run_id TEXT NOT NULL, stage TEXT NOT NULL,
-                cpu REAL, gpu REAL, memory REAL, vram REAL, PRIMARY KEY (at, run_id))''')
-            if not any(column[1] == 'vram' for column in db.execute('PRAGMA table_info(algorithm_utilization)')):
-                db.execute('ALTER TABLE algorithm_utilization ADD COLUMN vram REAL')
+                cpu REAL, gpu REAL, memory REAL, vram REAL, npu REAL, PRIMARY KEY (at, run_id))''')
+            columns = {column[1] for column in db.execute('PRAGMA table_info(algorithm_utilization)')}
+            for metric in ('vram', 'npu'):
+                if metric not in columns:
+                    db.execute(f'ALTER TABLE algorithm_utilization ADD COLUMN {metric} REAL')
             db.executemany('''INSERT OR IGNORE INTO algorithm_utilization
-                (at, run_id, stage, cpu, gpu, memory, vram) VALUES (?, ?, ?, ?, ?, ?, ?)''', [
+                (at, run_id, stage, cpu, gpu, memory, vram, npu) VALUES (?, ?, ?, ?, ?, ?, ?, ?)''', [
                 (point['at'], point['algorithm']['run_id'], point['algorithm']['stage'],
-                 point['cpu'], point['gpu'], point['memory'], point.get('vram'))
+                 point['cpu'], point['gpu'], point['memory'], point.get('vram'), point.get('npu'))
                 for point in samples if point.get('algorithm')
             ])
             db.execute('DELETE FROM algorithm_utilization WHERE at <= ?', (now - ALGORITHM_RETENTION,))
@@ -131,7 +140,7 @@ class PerformanceMonitor:
                 for width, _ in PERIODS.values()
                 for point in samples
                 for metric in point
-                if (metric in (*METRICS, 'ram_used') or metric.partition(':')[0] in DEVICE_METRICS)
+                if (metric in (*METRICS, 'ram_used') or metric.partition(':')[0] in (*DEVICE_METRICS, 'npu'))
                 and point[metric] is not None
             ]
             db.executemany('''INSERT INTO utilization VALUES (?, ?, ?, ?, ?, ?)
@@ -180,7 +189,9 @@ class PerformanceMonitor:
         with self.guard:
             hardware = self.hardware
             device_ids = [device['id'] for device in hardware['gpus']]
-            metrics = (*METRICS, 'ram_used', *(f'{kind}:{key}' for key in device_ids for kind in DEVICE_METRICS))
+            npu_cores = hardware['npu']['cores'] if hardware['npu'] else ()
+            metrics = (*METRICS, 'ram_used', *(f'{kind}:{key}' for key in device_ids for kind in DEVICE_METRICS),
+                       *(f"npu:{core['id']}" for core in npu_cores))
             samples = [{key: point.get(key) for key in ('at', *metrics)} for point in self.samples]
             label = self.gpu_label
         latest = next((point for point in reversed(samples) if 0 <= now - point['at'] <= 4), None)

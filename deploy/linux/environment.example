@@ -4,6 +4,9 @@ HAWKEYE_POSTGRES_URL=postgresql:///hawkeye
 HAWKEYE_DATA_DIR=/var/lib/hawkeye/data
 HAWKEYE_SOURCE_NAME='降落区机位'
 HAWKEYE_DEVICE=cpu
+# RK3588 Worker. Install the compiled artifact and the Worker-only render group drop-in first.
+# HAWKEYE_DEVICE=rknn
+# HAWKEYE_RKNN_POSE_MODEL=/var/lib/hawkeye/models/rk3588/yolo11n-pose.rknn
 HAWKEYE_RTSP_URL=
 # HAWKEYE_REPLAY_DIR=/var/lib/hawkeye/replay
 # Web only. Generate a unique value and use the actual HTTPS origin.

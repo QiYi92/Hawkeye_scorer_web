@@ -34,6 +34,10 @@
   --metric-color: #aa6b09;
 }
 
+.metric-card[data-kind="npu"] {
+  --metric-color: #8655c7;
+}
+
 .metric-card[data-metric="memory"],
 .metric-card[data-kind="ram"] {
   --metric-color: #2865ce;
