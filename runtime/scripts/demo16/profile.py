@@ -23,6 +23,7 @@ class RunProfile:
         self.batch_size = batch_size
         self.started = self.first_result = None
         self.events = []
+        self.reviews = []
         self.lock = Lock()
 
     def start(self):
@@ -51,7 +52,7 @@ class RunProfile:
             peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
             if sys.platform != 'darwin':
                 peak *= 1024
-        record = dict(record, mode=self.mode, device=self.device, schp_batch=self.batch_size,
+        record = dict(record, reviews=self.reviews, mode=self.mode, device=self.device, schp_batch=self.batch_size,
                       elapsed_seconds=perf_counter()-self.started if self.started is not None else 0.,
                       first_result_seconds=self.first_result, calls=dict(stats.calls), hits=dict(stats.hits),
                       stage_seconds=dict(stats.seconds), peak_rss_bytes=peak,

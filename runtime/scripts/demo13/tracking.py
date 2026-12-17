@@ -35,10 +35,14 @@ class YoloSegmenter:
 
     def infer(self, frame):
         result = self.model.track(frame, **self.options)[0]
+        return self.instances(result)
+
+    @staticmethod
+    def instances(result):
         if result.masks is None or result.boxes.id is None:
             return []
         masks = result.masks.data.cpu().numpy() > .5
-        if masks.shape[1:] != frame.shape[:2]:
+        if masks.shape[1:] != result.orig_shape:
             raise RuntimeError("retina_masks 未返回原图尺寸；拒绝导出错位 Mask")
         boxes = result.boxes
         return [Instance(int(t), float(c), b.tolist(), m, int(k)) for t, c, b, m, k in zip(

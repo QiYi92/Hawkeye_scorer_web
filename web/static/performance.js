@@ -191,6 +191,38 @@
     return response.json();
   }
 
+  function renderReviews(metrics) {
+    const panel = get('review-performance');
+    const rows = [];
+    for (const review of Object.values(metrics || {})) {
+      const title = document.createElement('strong');
+      title.textContent = review.device + ' · 最近一次复核 ' + review.seconds.toFixed(2) + ' 秒';
+      if (review.depth_device) title.textContent += ' · 深度 ' + review.depth_device + ' · 场景线程 ' + review.scene_workers;
+      if (review.peak_bytes) title.textContent += ' · 峰值预留显存 ' + size(review.peak_bytes);
+      rows.push(title);
+      const calls = review.calls;
+      if (!calls) continue;
+      for (const [name, label] of [['seg', '实例分割'], ['parts_batch', '人体解析'], ['depth_forward', '深度估计']]) {
+        const samples = calls[name + '_samples'];
+        const seconds = review.seconds_by_stage['review_' + name];
+        if (!samples || !seconds) continue;
+        const batches = calls[name + '_batches'];
+        const line = document.createElement('div');
+        line.textContent = label + ' · ' + seconds.toFixed(2) + ' 秒 · ' + batches + ' 批 · 平均每批 ' +
+          (samples / batches).toFixed(1) + ' 个样本 · ' + (samples / seconds).toFixed(1) + ' 样本/秒';
+        rows.push(line);
+      }
+      if (calls.cache_requests) {
+        const detail = document.createElement('div');
+        detail.textContent = '解码缓存命中率 ' + percent(100 * (calls.cache_hits || 0) / calls.cache_requests) +
+          ' · 降级 ' + ((calls.batch_retries || 0) + (calls.review_schp_batch_fallback || 0)) + ' 次';
+        rows.push(detail);
+      }
+    }
+    panel.hidden = !rows.length;
+    panel.replaceChildren(...rows);
+  }
+
   async function loadLive(signal, ticket) {
     const groups = new Map();
     for (const card of cards) {
@@ -208,6 +240,7 @@
         throw error;
       }
       if (ticket !== sequence || signal.aborted || !live()) return true;
+      renderReviews(data.review_metrics);
       syncDeviceCards(data.hardware?.gpus || [], data.hardware?.npu);
       for (const card of cards.filter((item) => item.span === span)) {
         const metric = card.element.dataset.metric;
@@ -293,6 +326,7 @@
     get('performance-history-empty').hidden = true;
     get('performance-pages').hidden = true;
     get('performance-charts').hidden = records;
+    get('review-performance').hidden = true;
     get('performance-history-title').textContent = algorithmMode ? '算法开启时性能记录' : '24 小时记录';
     get('performance-history-span').hidden = algorithmMode;
     get('performance-algorithm-refresh').hidden = !algorithmMode;

@@ -10,7 +10,7 @@ import psutil
 
 from .performance_gpu import GPUReader
 from .performance_npu import NPUReader
-from .processing_progress import current_algorithm
+from .processing_progress import current_algorithm, progress_path, read_processing_progress
 
 METRICS = ('cpu', 'gpu', 'memory', 'vram', 'npu')
 DEVICE_METRICS = ('gpu', 'vram', 'vram-used')
@@ -196,6 +196,11 @@ class PerformanceMonitor:
             label = self.gpu_label
         latest = next((point for point in reversed(samples) if 0 <= now - point['at'] <= 4), None)
         result = {'latest': latest, 'gpu_label': label, 'hardware': hardware, 'now': now, 'history_available': self.storage_available}
+        active = current_algorithm(self.path.parent)
+        if active:
+            progress = read_processing_progress(progress_path(self.path.parent, active['run_id']))
+            if isinstance(progress, dict) and progress.get('run_id') == active['run_id']:
+                result['review_metrics'] = progress.get('review_metrics', {})
         if span == 'second':
             by_time = {point['at']: point for point in samples}
             result['points'] = [by_time.get(at, {'at': at, **dict.fromkeys(metrics)}) for at in range(now - 59, now + 1)]

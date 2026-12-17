@@ -4,6 +4,7 @@ from contextlib import ExitStack, nullcontext
 from datetime import datetime
 import json
 import logging
+import os
 from pathlib import Path
 from queue import Empty
 import shutil
@@ -53,9 +54,19 @@ def parse_args(argv=None):
     parser.add_argument('--rknn-pose-model', type=Path, help='与板卡 RKNN Runtime 兼容的 YOLO11 姿态模型')
     parser.add_argument('--review-device', help='复核设备，例如 cuda:0，same 表示使用姿态设备')
     parser.add_argument('--serial-publish', action='store_true', help='复核与视频导出串行，用于性能对照')
-    parser.add_argument('--review-cache-mib', type=int, default=256, help='单次复核的解码帧缓存上限 MiB，0 为禁用')
-    parser.add_argument('--review-schp-batch', type=int, choices=(1, 2, 4), default=1,
-                        help='姿态流程内常规人体解析的批大小')
+    env = os.environ.get
+    parser.add_argument('--review-mode', choices=('auto', 'reference', 'optimized'),
+                        default=env('HAWKEYE_REVIEW_MODE', 'auto'))
+    parser.add_argument('--scene-workers', type=int, choices=range(9), default=env('HAWKEYE_SCENE_WORKERS'))
+    parser.add_argument('--depth-on-pose', action=argparse.BooleanOptionalAction,
+                        default={'1': True, '0': False}.get(env('HAWKEYE_DEPTH_ON_POSE')))
+    parser.add_argument('--review-prefetch', type=int, choices=range(1, 5), default=env('HAWKEYE_REVIEW_PREFETCH', '2'))
+    parser.add_argument('--review-cache-mib', default=env('HAWKEYE_REVIEW_CACHE_MIB', 'auto'))
+    for name in ('seg', 'depth', 'review-schp'):
+        parser.add_argument('--' + name + '-batch', choices=('auto', '1', '2', '4', '8'),
+                            default=env('HAWKEYE_' + name.upper().replace('-', '_') + '_BATCH', 'auto'))
+    parser.add_argument('--tune-review', action='store_true', help='离线 CUDA 批大小调优')
+    parser.add_argument('--verify-inference', action='store_true', default=env('HAWKEYE_VERIFY_INFERENCE') == '1')
     parser.add_argument('--verify-review-schp-batch', action='store_true',
                         help='离线逐裁剪对照批量和单样本标签')
     parser.add_argument('--drain-on-pose-device', action='store_true',
@@ -75,17 +86,36 @@ def parse_args(argv=None):
                         help='实验性的 SCHP 批大小，默认 1')
     parser.add_argument('--verify-batch', action='store_true', help='逐裁剪比对批量与单样本标签，仅限离线回放')
     args = parser.parse_args(argv)
-    if args.review_cache_mib < 0:
-        parser.error('--review-cache-mib 必须大于或等于 0')
+    if (args.verify_inference or args.tune_review) and not args.replay_dir:
+        parser.error('推理验证仅支持离线回放')
+    if args.scene_workers is not None and args.scene_workers not in range(9):
+        parser.error('场景线程数需要在 0 至 8 之间')
+    if args.review_prefetch not in range(1, 5):
+        parser.error('预取批次数需要在 1 至 4 之间')
+    if args.review_mode not in ('auto', 'reference', 'optimized'):
+        parser.error('未知复核模式')
+    args.batch_options = (args.seg_batch, args.depth_batch, args.review_schp_batch)
+    if any(value not in ('auto', '1', '2', '4', '8') for value in args.batch_options):
+        parser.error('批大小必须是 auto、1、2、4 或 8')
+    args.review_schp_batch = int(args.review_schp_batch) if args.review_schp_batch != 'auto' else 1
+    if args.review_cache_mib == 'auto':
+        args.review_cache_mib = 256 if args.review_mode == 'reference' else min(
+            4096 if psutil.virtual_memory().total >= 16 * 1024**3 else 512,
+            psutil.virtual_memory().available // (8 * 1024**2))
+    elif not args.review_cache_mib.isdecimal():
+        parser.error('缓存必须是非负整数或 auto')
+    args.review_cache_mib = int(args.review_cache_mib)
     legacy_options = any(option is not None for option in (args.analysis_mode, args.candidate_filter, args.schp_batch))
     legacy_options |= args.verify_batch
     args.pipeline = args.pipeline or ('legacy' if legacy_options else 'pose')
     if (args.device == 'rknn' or args.rknn_pose_model) and args.pipeline != 'pose':
         parser.error('RKNN 姿态模型仅用于 pose 流程')
+    if (args.verify_inference or args.tune_review) and (args.pipeline != 'pose' or args.drain_on_pose_device):
+        parser.error('复核校验需要 pose 流程和单路复核')
     if args.pipeline == 'legacy' and (args.review_schp_batch > 1 or args.verify_review_schp_batch):
         parser.error('复核 SCHP 批量参数仅用于 pose 流程')
-    if args.verify_review_schp_batch and (args.review_schp_batch == 1 or not args.replay_dir):
-        parser.error('--verify-review-schp-batch 需要离线回放和批大小 2 或 4')
+    if args.verify_review_schp_batch and (args.review_mode == 'reference' or args.review_schp_batch == 1 or not args.replay_dir):
+        parser.error('--verify-review-schp-batch 需要离线回放和批大小 2、4 或 8')
     if args.drain_on_pose_device and (args.pipeline != 'pose' or args.serial_publish):
         parser.error('--drain-on-pose-device 需要 pose 流程和异步导出')
     if args.pipeline == 'pose' and legacy_options:
@@ -101,7 +131,7 @@ def parse_args(argv=None):
     if args.schp_batch > 1 and args.candidate_filter == 'landing':
         parser.error('单人优先复核期间，--schp-batch 需要使用 1')
     if args.verify_batch and args.schp_batch == 1:
-        parser.error('--verify-batch 需要批大小 2 或 4')
+        parser.error('--verify-batch 需要批大小 2、4 或 8')
     try:
         source = urlsplit(args.rtsp_url)
         if source.scheme != 'rtsp' or not source.hostname or not source.path:
@@ -119,6 +149,9 @@ def run(args, *, stop_requested=lambda: False, on_progress=None, on_segments=Non
     if output.exists() and any(output.iterdir()):
         raise ValueError(f'输出必须为新目录或空目录：{output}')
     output.mkdir(parents=True, exist_ok=True)
+    if args.verify_inference or args.tune_review:
+        from demo16.tuning import verify
+        return verify(args, ROOT, output, run, stop_requested)
     started_at = perf_counter()
     device = args.device
     review_device = args.review_device
@@ -175,11 +208,25 @@ def run(args, *, stop_requested=lambda: False, on_progress=None, on_segments=Non
                                       batch_size=args.schp_batch, verify_batch=args.verify_batch,
                                       candidate_filter=args.candidate_filter == 'landing', scratch_dir=output,
                                       delete_sources=delete_sources)
-            LOG.info('姿态设备 %s，复核设备 %s，复核 SCHP 批大小 %d', device, review_device, schp_batch,
+            LOG.info('姿态设备 %s，复核设备 %s', device, review_device,
                      extra={'terminal_message': True})
+            from demo16.tuning import resolve
+            primary = resolve(ROOT, review_device, args)
+            parallel = args.review_mode == 'optimized' or primary['resolution'] is not None
+            if args.review_mode != 'reference':
+                primary['scene_workers'] = args.scene_workers if args.scene_workers is not None else (3 if parallel else 0)
+                use_pose = parallel if args.depth_on_pose is None else args.depth_on_pose
+                if (use_pose and not args.drain_on_pose_device and device.startswith('cuda:')
+                        and review_device.startswith('cuda:') and device != review_device):
+                    primary['depth_device'] = device
+            LOG.info('场景线程 %d，深度设备 %s', primary.get('scene_workers', 0),
+                     primary.get('depth_device', review_device), extra={'terminal_message': True})
+            if profile is not None:
+                profile.batch_size = primary['schp_batch']
+            cache_bytes = args.review_cache_mib * 1024**2 // (2 if args.drain_on_pose_device else 1)
             reviewer = ReviewProcess(ROOT, review_device, config, profile, on_stage=on_stage,
-                                     cache_bytes=args.review_cache_mib * 1024**2, schp_batch=schp_batch,
-                                     verify_batch=args.verify_review_schp_batch)
+                                     cache_bytes=cache_bytes,
+                                     verify_batch=args.verify_review_schp_batch, **primary)
             cleanup.callback(reviewer.close)
             available = psutil.virtual_memory().available
             if available >= 3 * 1024**3 and (review_device == 'cpu' or review_device != device):
@@ -193,8 +240,9 @@ def run(args, *, stop_requested=lambda: False, on_progress=None, on_segments=Non
             drain_reviewer = None
             if args.drain_on_pose_device:
                 drain_reviewer = ReviewProcess(ROOT, device, config, profile, on_stage=on_stage,
-                                               cache_bytes=args.review_cache_mib * 1024**2, schp_batch=schp_batch,
-                                               verify_batch=args.verify_review_schp_batch, cancelled=reviewer.cancelled)
+                                               cache_bytes=cache_bytes,
+                                               verify_batch=args.verify_review_schp_batch,
+                                               cancelled=reviewer.cancelled, **resolve(ROOT, device, args))
                 cleanup.callback(drain_reviewer.close)
 
             def can_assist():

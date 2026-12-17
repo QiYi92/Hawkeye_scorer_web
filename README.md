@@ -68,13 +68,50 @@ python runtime/scripts/run_demo16.py --replay-dir replay --stream-duration 300 -
 
 先比较 `events` 中的触地帧、确认帧、落点、分数与成绩状态，再比较两次的 `wall_seconds` 和 `first_result_seconds`。实时任务还可查看收流结束后至算法完成的 `capture_drain`。阶段计时包含重叠与嵌套，分别用于定位排队、解码、模型推理和导出开销。
 
-常规人体解析默认逐帧运行。对同一台服务器上的代表性录像，用 `--review-schp-batch 2 --verify-review-schp-batch` 逐裁剪比较标签。通过后去掉验证参数，单独测量批量推理耗时，并用 `HAWKEYE_REVIEW_SCHP_BATCH=2` 启用。批大小也支持 4，鞋部补救和落点精修继续逐帧执行。批量推理显存不足时，该片段会恢复逐帧解析。
+未调优时常规人体解析默认逐帧运行。对同一台服务器上的代表性录像，用 `--review-schp-batch 2 --verify-review-schp-batch` 逐裁剪比较标签。通过后去掉验证参数，单独测量批量推理耗时，并用 `HAWKEYE_REVIEW_SCHP_BATCH=2` 启用。批大小也支持 4，鞋部补救和落点精修继续逐帧执行。批量推理显存不足时，该片段会恢复逐帧解析。
 
 从 ver1.0.9 起，pose 流程在片段封存后独立调度复核，仍保留触地后 4.5 秒画面（断流或视频结束时使用已有画面）。复核和导出按事件顺序提交成绩。可用内存达到 3 GiB 且复核使用 CPU 或独立设备时，主复核进程提前加载模型。启动时可用内存低于 4 GiB 时最多保留 2 个未发布事件，否则最多 6 个。达到上限时姿态分析会等待，接收继续写入磁盘，请关注缓存盘剩余空间。
 
 双 CUDA 卡可启用 `HAWKEYE_DRAIN_ON_POSE_DEVICE=1` 或 `--drain-on-pose-device`。姿态识别期间有复核积压且可用内存和姿态卡空闲显存均达到 4 GiB 时，允许姿态卡辅助复核。姿态结束后沿用双卡清队列策略。辅助复核显存不足时，失败事件交回主卡重试并停用辅助复核。RK3588 使用单路 CPU 复核，姿态设备仍由 RKNN 配置决定。
 
 开启 `HAWKEYE_PROFILE=1` 后，查看 `timing.jsonl` 的 `stage_seconds`。其中 `review_init` 包含预加载进程启动时间，`review_backpressure` 统计队列满时的入队等待，`review_queue` 统计入队后等待分配的时间，`review_wall` 统计复核执行，`export_backpressure` 统计复核完成到开始导出的等待。并行阶段耗时有重叠，总耗时以 `wall_seconds` 为准。
+
+## ver1.0.11 单事件并行复核
+
+在双 CUDA 服务器上，使用 `HAWKEYE_REVIEW_MODE=optimized`、`HAWKEYE_SEG_BATCH=8`、`HAWKEYE_DEPTH_BATCH=4`、`HAWKEYE_REVIEW_SCHP_BATCH=4` 可复现本次测试配置。优化模式默认使用 3 个场景预处理线程，按顺序执行相机配准和靶盘跟踪。通过 `HAWKEYE_SCENE_WORKERS`（0 至 8）调整，0 关闭。独立姿态卡负责深度预测，主复核卡执行分割和人体解析。`HAWKEYE_DEPTH_ON_POSE=0` 可关闭分卡，启用双路清队列时也会关闭分卡。姿态卡空闲显存低于 2 GiB 或 25% 时回到主卡。默认 auto 仍要求离线调优验收。
+
+2026-12-17 在 RTX 3070 和 RTX 3060 上对同一个 5.43 秒片段各运行一次，单帧基线 63.80 秒，相同批大小下单卡复核和串行场景分析耗时 57.15 秒，双卡并行复核耗时 41.45 秒。三次事件签名一致。计时中的 scene_prepare 为各线程累计工作时间，scene_tracking 为有序跟踪时间，scene_wait 为消费端等待场景结果的时间，三项有重叠。
+
+## ver1.0.10 复核批处理与验收
+
+Worker 和 Demo16 命令行共用下列环境变量。显式命令行参数优先。
+
+| 环境变量 | 默认 | 用途 |
+| --- | --- | --- |
+| HAWKEYE_REVIEW_MODE | auto | reference 强制单帧，optimized 以批大小 2 开始，auto 在 CUDA 上读取通过验证的配置 |
+| HAWKEYE_SEG_BATCH | auto | 两路分割共用批大小 |
+| HAWKEYE_DEPTH_BATCH | auto | 深度批大小，大于 1 时启用独立预取线程 |
+| HAWKEYE_REVIEW_SCHP_BATCH | auto | 人体解析批大小 |
+| HAWKEYE_REVIEW_PREFETCH | 2 | 深度预取 1 至 4 批，内存余量低于 2 GiB 时收缩至 1 |
+| HAWKEYE_REVIEW_CACHE_MIB | auto | 每次运行的解码缓存预算，双路均分。自动预算取可用内存的 1/8，16 GiB 以下主机上限 512 MiB，其余上限 4096 MiB。0 禁用 |
+| HAWKEYE_VERIFY_INFERENCE | 0 | 设为 1 对离线回放执行基线和候选对照，结束后才发布通过校验的结果 |
+
+批大小可显式指定 1、2、4、8。显式指定任何一项会跳过自动配置，auto 模式下其余项取 1。RK3588 CPU 默认单帧。开启 HAWKEYE_PROFILE=1 可在性能监控查看最近一次复核的耗时、批次和吞吐量。timing.jsonl 中 reviews 记录逐片段数据，分割批次包含 640 跟踪与 960 补检两路。CUDA Event 时间包含同一流上重叠任务的影响。阶段计时不能直接相加。
+
+### 同源对照与 CUDA 调优
+
+使用与 Worker 相同的系统账号和 Python 环境，指定同一批封存的 TS 文件。下例假设姿态设备为 cuda:1，复核设备为 cuda:0。输出目录需为空。离线验证期间关闭辅助复核。
+
+```bash
+python runtime/scripts/run_demo16.py --device cuda:1 --review-device cuda:0 --verify-inference --replay-dir replay --stream-duration 60 --output compare60
+python runtime/scripts/run_demo16.py --device cuda:1 --review-device cuda:0 --tune-review --replay-dir replay --stream-duration false --output calibration
+```
+
+调优依次以 1、2、4、8 作为三个模型的统一批大小，每组最多回放三次。事件差异、推理降级或复核后可用显存低于 20% 会淘汰候选。至少 100 个事件且分辨率统一时，将总耗时中位数优于基线的最快配置写入 ~/.cache/hawkeye。按设备、模型摘要、运行库版本和预取设置匹配，输入尺寸变化时回到单帧。验证记录见 verification.json。正式部署前用独立的 60 秒及 300 秒录像各重复三次，比较事件、首条成绩、总耗时及峰值显存。可设置 HAWKEYE_REVIEW_MODE=reference 回到单帧路径。
+
+### 本地 CPU 性能对照
+
+2026-12-17 使用同一段 5.43 秒历史标注视频转码回放，包含一个降落事件和 161 帧复核画面。开启计时后，单帧路径耗时 147.40 秒，批大小 2 耗时 132.20 秒。分割及深度估计均从 161 批降至 81 批，人体解析从 108 批降至 65 批。两组事件签名、Excel 数据与 ver1.0.9 相同。另一次独立回放中，ver1.0.9 耗时 130.66 秒，新版批大小 2 耗时 132.32 秒。单个样本的计时存在波动，双 CUDA 和 RK3588S 的吞吐量需分别实测。
 
 ## 历史记分
 

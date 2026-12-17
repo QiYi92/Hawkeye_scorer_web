@@ -1,5 +1,6 @@
 """Optional ROI parsers and bounded optical-flow propagation. No keypoints."""
 from pathlib import Path
+from time import perf_counter
 
 import cv2
 import numpy as np
@@ -84,14 +85,40 @@ class SCHPParser:
         return self._labels(logits.permute(1, 2, 0).cpu().numpy(), geometry)
 
     def parse_batch(self, crops):
-        prepared = [self._prepare(crop) for crop in crops]
+        started = perf_counter()
+        if len(crops) > 1 and str(self.device).startswith('cuda'):
+            from concurrent.futures import ThreadPoolExecutor
+            if not hasattr(self, '_prepare_pool'):
+                self._prepare_pool = ThreadPoolExecutor(max_workers=2)
+                self._staging = None
+            prepared = list(self._prepare_pool.map(self._prepare, crops))
+        else:
+            prepared = [self._prepare(crop) for crop in crops]
         t = self.torch
         with t.inference_mode():
-            tensor = t.stack([item[0] for item in prepared]).to(self.device, memory_format=t.channels_last)
+            prepared_at = perf_counter()
+            tensors = [item[0] for item in prepared]
+            if len(crops) > 1 and str(self.device).startswith('cuda'):
+                # The blocking logits copy below completes before reuse.
+                if self._staging is None or len(self._staging) < len(crops):
+                    self._staging = t.empty((len(crops), *tensors[0].shape), pin_memory=True)
+                batch = t.stack(tensors, out=self._staging[:len(crops)])
+                stream = t.cuda.current_stream(self.device)
+                start, end = t.cuda.Event(enable_timing=True), t.cuda.Event(enable_timing=True)
+                start.record(stream)
+                tensor = batch.to(self.device, non_blocking=True, memory_format=t.channels_last)
+                end.record(stream)
+            else:
+                tensor = t.stack(tensors).to(self.device, memory_format=t.channels_last)
             output = self.model(tensor)[0][-1]
             logits = t.nn.functional.interpolate(output, size=prepared[0][1][-1], mode="bilinear", align_corners=True)
         logits = logits.permute(0, 2, 3, 1).cpu().numpy()
-        return [self._labels(value, item[1]) for value, item in zip(logits, prepared, strict=True)]
+        restored_at = perf_counter()
+        labels = [self._labels(value, item[1]) for value, item in zip(logits, prepared, strict=True)]
+        self.batch_times = dict(schp_prepare=prepared_at - started, schp_restore=perf_counter() - restored_at)
+        if len(crops) > 1 and str(self.device).startswith('cuda'):
+            self.batch_times['schp_upload_cuda'] = start.elapsed_time(end) / 1000
+        return labels
 
 
 def propagate_labels(previous_gray, current_gray, labels):

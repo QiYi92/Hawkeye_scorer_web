@@ -62,6 +62,7 @@ class ProcessingProgress:
         self.pose = ('pose_waiting', 0, 0)
         self.review = None
         self.waiting_reviews = self.active_reviews = 0
+        self.metrics = {}
         self.saved = None
 
     def report(self, stage, processed=0, total=0):
@@ -70,6 +71,10 @@ class ProcessingProgress:
                 self.pose = (stage, processed, total)
                 if processed == 0 and self.review and self.review[0] == 'review_complete':
                     self.review = None
+            elif stage == 'review_metrics':
+                self.metrics = {**self.metrics, processed['device']: processed}
+                self._save()
+                return
             elif stage == 'review_queue':
                 self.waiting_reviews, self.active_reviews = processed, total
                 self._save()
@@ -93,7 +98,7 @@ class ProcessingProgress:
             self._save()
 
     def _save(self):
-        current = (*self._current(), self.waiting_reviews, self.active_reviews, self.pose)
+        current = (*self._current(), self.waiting_reviews, self.active_reviews, self.pose, self.metrics)
         if current == self.saved:
             return
         stage, processed, total = current[:3]
@@ -101,6 +106,7 @@ class ProcessingProgress:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             temporary.write_text(json.dumps({
+                'review_metrics': self.metrics,
                 'waiting_reviews': self.waiting_reviews, 'active_reviews': self.active_reviews,
                 'pose_processed': self.pose[1], 'pose_total': self.pose[2],
                 'run_id': self.run_id, 'stage': stage, 'processed': processed, 'total': total,

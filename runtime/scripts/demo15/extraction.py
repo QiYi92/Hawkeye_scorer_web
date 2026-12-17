@@ -23,6 +23,9 @@ from .athlete import CandidateAssociator, AthleteConfig, candidate_sequences, ch
 from .core import ContactConfig
 
 EVIDENCE_VERSION = 8
+PRE_REVIEW_BATCH = {'tracking.py': 'f472a97d22f93efd9e5f7364599f7e815c1840082d22e6401393229f9da581e3',
+    'parsing.py': 'ecf10790d916fa4ec3fa76ca5c885548cbce6719a629aa633071c28b5feabacb',
+    'extraction.py': '516fb8150c0c09e7221f7e70762b161b11bc6a3647994341a5f628fca146451d'}
 # These versions produce the same offline evidence across the frame-source and progress changes.
 PRE_FRAME_SOURCE_DIGEST = 'ab618e267a49b2e96866788a4c555633946ebe87f218722328f43a4488486023'
 PRE_PROGRESS_DIGEST = '0302eb00c316f4770819b5490c07dd89bdb2cfb5f544eea282798c85fce9e71b'
@@ -131,6 +134,19 @@ class DetectionModels:
         # and appearance-consistent observations can join the target later.
         extra=self.supplemental.predict(frame,imgsz=960,conf=.15,classes=[0],
                                    retina_masks=True,device=self.device,verbose=False)[0]
+        return self.merge(instances, extra, n)
+
+    def detect_batch(self, images, start):
+        # Non-stream lists share one persistent tracker. Ultralytics applies
+        # tracker.update in input order after the batched forward pass.
+        tracked = self.segmenter.model.track(images, batch=len(images), **self.segmenter.options)
+        extra = self.supplemental.predict(images, batch=len(images), imgsz=960, conf=.15,
+                                         classes=[0], retina_masks=True, device=self.device, verbose=False)
+        return [self.merge(self.segmenter.instances(result), other, start + offset)
+                for offset, (result, other) in enumerate(zip(tracked, extra, strict=True))]
+
+    @staticmethod
+    def merge(instances, extra, n):
         if extra.masks is not None:
             masks=extra.masks.data.cpu().numpy()>.5
             for k,(box,confidence,mask) in enumerate(zip(extra.boxes.xyxy.cpu().numpy(),extra.boxes.conf.cpu().numpy(),masks)):
@@ -177,22 +193,59 @@ def predict_depth(model, frame, device, shape):
     return aligned_depth(result.depth.data.cpu().numpy(), shape)
 
 
+def prepare_scene(frame, detections, target_size):
+    # Pure per-frame operations. No tracker state crosses worker threads.
+    excluded = np.zeros(frame.shape[:2], np.uint8)
+    for item in detections:
+        excluded[unpack_instance(item).mask] = 1
+    paper = paper_region(frame)
+    terrain = ground_mask(frame, paper)
+    outline = paper_outline(paper, excluded > 0)
+    return excluded, cv2.resize(frame, target_size), paper, terrain, outline
+
+
+def scene_masks(frame, terrain, excluded, cache_size):
+    edges = cv2.Canny(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), 80, 180)
+    grass_edges = ((cv2.dilate(edges, np.ones((3, 3), np.uint8)) > 0)
+                   & (cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)[:, :, 1] > 40) & terrain)
+    fit = cv2.dilate(excluded, np.ones((17, 17), np.uint8)) > 0
+    fit |= grass_edges
+    return (cv2.resize(fit.astype(np.uint8), cache_size, interpolation=cv2.INTER_NEAREST) > 0,
+            cv2.resize(terrain.astype(np.uint8), cache_size, interpolation=cv2.INTER_NEAREST) > 0)
+
+
+class SceneTracker:
+    """One ordered consumer per clip owns all temporal state."""
+    def __init__(self, image_size):
+        self.width, self.height = image_size
+        factor = min(1., 640 / max(image_size))
+        self.target_size = tuple(round(n * factor) for n in image_size)
+        self.camera = CameraRegistration()
+        self.target = TargetTracker(Config(ring_count=2))
+        self.ring = RingTracker()
+
+    def update(self, i, frame, t, prepared):
+        excluded, preview, paper, terrain, outline = prepared
+        camera_info = self.camera.update(frame, excluded > 0)
+        target_result = target_coordinates(self.target.update(preview, i, t), self.width, self.height)
+        start = time.perf_counter()
+        target_result['ring_model'] = self.ring.update(
+            frame, target_result, dict(frame_id=i, timestamp=t, **camera_info), excluded > 0, found=paper)
+        return camera_info, target_result, terrain, outline, time.perf_counter() - start
+
+
 def observe_frames(frames, detections, streams, image_size, models, times,
                    selection_reasons, progress=None, *, candidate_frame_done=None, frame_done=None,
-                   inference_for=None, scene_at=None, save_scene=None, coarse_crop_labels=None):
+                   inference_for=None, scene_at=None, save_scene=None, coarse_crop_labels=None, depth_at=None, prepared_at=None):
     """Build Demo15's RGB, depth, and target evidence from a finite frame source."""
     width, height = image_size
-    if scene_at is None:
-        camera = CameraRegistration()
-        target = TargetTracker(Config(ring_count=2))
-        ring_tracker = RingTracker()
+    if scene_at is None and prepared_at is None:
+        tracker = SceneTracker(image_size)
     observations=[]; depths=[]; exclusions=[]; grounds=[]
     trajectories={key:[] for key in streams}
     recoveries={key:ShoeRecovery() for key in streams}
     factor=320/max(width,height)
     cache_size=(max(32,round(width*factor)),max(32,round(height*factor)))
-    target_factor=min(1.,640/max(width,height))
-    target_size=(round(width*target_factor),round(height*target_factor))
     depth_model, parser, device = models.depth, models.parser, models.device
     for i, (frame, t, source) in enumerate(frames):
         inference = inference_for(i, frame) if inference_for is not None and frame is not None else None
@@ -201,25 +254,21 @@ def observe_frames(frames, detections, streams, image_size, models, times,
             observation = {**observation, 'feet': []}
             camera_info = observation
         else:
-            instances=[unpack_instance(item) for item in detections[i]]
-            excluded=np.zeros((height,width),np.uint8)
-            for item in instances:
-                excluded[item.mask]=1
-            # Scene alignment excludes all observed people, not only the athlete.
-            tic=time.perf_counter(); camera_info=camera.update(frame,excluded>0)
-            target_result=target_coordinates(target.update(cv2.resize(frame,target_size),i,t),width,height)
-            paper=paper_region(frame)
-            terrain=ground_mask(frame,paper)
-            outline=paper_outline(paper,excluded>0)
-            ring_started=time.perf_counter()
-            target_result['ring_model']=ring_tracker.update(frame,target_result,
-                dict(frame_id=i,timestamp=t,**camera_info),excluded>0,found=paper)
-            times['ring_preview']+=time.perf_counter()-ring_started
+            tic = time.perf_counter()
+            if prepared_at is None:
+                prepared = prepare_scene(frame, detections[i], tracker.target_size)
+                tracked = tracker.update(i, frame, t, prepared)
+            else:
+                tracked, masks = prepared_at(i)
+            camera_info, target_result, terrain, outline, ring_seconds = tracked
+            times['ring_preview'] += ring_seconds
             times['scene']+=time.perf_counter()-tic
             tic=time.perf_counter()
             depth=None
             if depth_model is not None:
-                if inference is None:
+                if depth_at is not None:
+                    depth = depth_at(i, frame)
+                elif inference is None:
                     depth = predict_depth(depth_model, frame, device, (height, width))
                 else:
                     depth = inference.depth(lambda: predict_depth(depth_model, frame, device, (height, width)))
@@ -275,12 +324,10 @@ def observe_frames(frames, detections, streams, image_size, models, times,
         observations.append(observation)
         if scene_at is None and depth is not None:
             depths.append(cv2.resize(depth,cache_size,interpolation=cv2.INTER_AREA))
-            edges=cv2.Canny(cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY),80,180)
-            grass_edges=(cv2.dilate(edges,np.ones((3,3),np.uint8))>0)&(cv2.cvtColor(frame,cv2.COLOR_BGR2HSV)[:,:,1]>40)&terrain
-            fit_exclusion=cv2.dilate(excluded,np.ones((17,17),np.uint8))>0
-            fit_exclusion|=grass_edges
-            exclusions.append(cv2.resize(fit_exclusion.astype(np.uint8),cache_size,interpolation=cv2.INTER_NEAREST)>0)
-            grounds.append(cv2.resize(terrain.astype(np.uint8),cache_size,interpolation=cv2.INTER_NEAREST)>0)
+            if prepared_at is None:
+                masks = scene_masks(frame, terrain, prepared[0], cache_size)
+            exclusions.append(masks[0])
+            grounds.append(masks[1])
         if frame_done is not None:
             frame_done()
         if progress is not None and i % 30 == 0:
@@ -419,7 +466,7 @@ def load_cache(path,video=None,contact_config=None):
         raise StaleEvidenceError('靶环模型代码已变化，请重新提取')
     if metadata.get('recovery_code_sha256') != digest(Path(__file__).with_name('recovery.py')):
         raise StaleEvidenceError('鞋部补检代码已变化，请重新提取')
-    if (metadata.get('code_sha256') not in (digest(__file__), PRE_FRAME_SOURCE_DIGEST, PRE_PROGRESS_DIGEST, PRE_LIVE_OPTIMIZATION['extraction.py'], PRE_CANDIDATE_FILTER['extraction.py'])
+    if (metadata.get('code_sha256') not in (digest(__file__), 'e0799b8e28f962cbcb6a2df32234cc5ddcb157548611fc31cd3f57306d66dd95', PRE_REVIEW_BATCH['extraction.py'], PRE_FRAME_SOURCE_DIGEST, PRE_PROGRESS_DIGEST, PRE_LIVE_OPTIMIZATION['extraction.py'], PRE_CANDIDATE_FILTER['extraction.py'])
             or metadata.get('evidence_code_sha256') not in (digest(Path(__file__).with_name('evidence.py')), PRE_LIVE_OPTIMIZATION['evidence.py'])):
         raise StaleEvidenceError('证据提取代码已变化，请重新提取')
     if metadata.get('target_outline_code_sha256') != hashlib.sha256(inspect.getsource(paper_outline).encode()).hexdigest():
@@ -431,7 +478,7 @@ def load_cache(path,video=None,contact_config=None):
         raise StaleEvidenceError('深度特征提取代码已变化，请重新提取')
     root=Path(__file__).resolve().parents[2]
     for name,expected in metadata.get('dependency_sha256',{}).items():
-        if expected != digest(root/'scripts/demo13'/name) and (name != 'parsing.py' or expected != PRE_LIVE_OPTIMIZATION[name]):
+        if expected not in (digest(root/'scripts/demo13'/name), PRE_REVIEW_BATCH.get(name, '')) and (name != 'parsing.py' or expected != PRE_LIVE_OPTIMIZATION[name]):
             raise StaleEvidenceError('共享提取代码已变化，请重新提取')
     for name,expected in metadata['models'].items():
         weight=root/name if name=='yolo26n-seg.pt' else root/'models'/name
